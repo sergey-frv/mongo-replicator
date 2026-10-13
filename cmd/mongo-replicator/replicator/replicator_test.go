@@ -233,3 +233,26 @@ func TestStreamPipeline(t *testing.T) {
 		assert.Empty(t, streamPipeline("marketplace"))
 	})
 }
+
+func TestCheckDB(t *testing.T) {
+	for _, c := range []struct{ name, saved, want string }{
+		{"все базы", "", ""},
+		{"та же база", "marketplace", "marketplace"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			assert.NoError(t, checkDB(c.saved, c.want))
+		})
+	}
+	for _, c := range []struct{ name, saved, want string }{
+		{"другая база", "a", "b"},
+		{"все базы → база", "", "marketplace"},
+		{"база → все базы", "marketplace", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := checkDB(c.saved, c.want)
+			require.ErrorIs(t, err, ErrDBMismatch)
+			assert.Contains(t, err.Error(), fmt.Sprintf("в чекпойнте %q", c.saved))
+			assert.Contains(t, err.Error(), fmt.Sprintf("задано %q", c.want))
+		})
+	}
+}
