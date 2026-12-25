@@ -12,20 +12,20 @@ import (
 	"github.com/sergey-frv/mongo-replicator/internal/traffic"
 )
 
-// defaultStateEvery — интервал записи файла состояния писателем.
+// defaultStateEvery is the interval at which the writer writes the state file.
 const defaultStateEvery = 10 * time.Second
 
-// startState загружает накопленный трафик из файла состояния, сразу пишет файл
-// и запускает писателя. Один раз, пока аренда остаётся нашей: второй процесс на ту же
-// базу аренда не пустит. Но если между повторами Run аренду забирал другой процесс с
-// этой машины (наша истекла в паузе), он дописал в файл свой трафик — повторный захват
-// вызывает retakeState, и загрузка повторяется.
-// Писатель не привязан к Run и пишет и в паузах повторов, пока аренда не устарела
-// (checkLease): трафик растёт и тогда. С устаревшей арендой базу может забрать другой
-// процесс с этой машины, и запись затёрла бы его файл; пропуск ничего не теряет —
-// следующая запись после нового захвата содержит всё накопленное. Так же и загрузка
-// с первой записью: аренда устарела (процесс стоял после захвата) — файл не трогается,
-// загрузка — при следующем вызове.
+// startState loads the accumulated traffic from the state file, writes the file at once and starts
+// the writer. Once, as long as the lease stays ours: the lease does not let in a second process for
+// the same database. But if between repeated Runs the lease was taken by another process on this
+// machine (ours expired during the pause), that process added its traffic to the file; the repeated
+// acquisition calls retakeState, and the load is repeated.
+// The writer is not tied to Run and also writes during the pauses between retries, as long as the
+// lease is not stale (checkLease): traffic grows then too. With a stale lease another process on
+// this machine can take the database, and a write would overwrite its file; skipping the write
+// loses nothing: the next write after a new acquisition contains everything accumulated. The same
+// goes for the load with the first write: if the lease is stale (the process stood still after the
+// acquisition), the file is not touched, and the load happens on the next call.
 func (r *Replicator) startState() {
 	if r.cfg.StateFile == "" || r.stateLoaded || r.checkLease() != nil {
 		return
@@ -56,9 +56,10 @@ func (r *Replicator) startState() {
 	}()
 }
 
-// loadStateBase читает накопленный трафик из файла состояния. Битый файл или файл
-// другой пары баз или кластера переносится в сторону, счёт — с нуля. false — файл
-// не прочитан или не перенесён: писать в него нельзя, иначе история затрётся.
+// loadStateBase reads the accumulated traffic from the state file. A corrupt file, or a file of
+// another pair of databases or another cluster, is moved aside, and counting starts from zero.
+// false means that the file was not read or not moved aside: it must not be written to, otherwise
+// the history would be overwritten.
 func (r *Replicator) loadStateBase() (traffic.Info, bool) {
 	path := r.cfg.StateFile
 	s, err := statefile.Load(path)
@@ -67,26 +68,28 @@ func (r *Replicator) loadStateBase() (traffic.Info, bool) {
 	case errors.Is(err, fs.ErrNotExist):
 		return traffic.Info{}, true
 	case errors.Is(err, statefile.ErrCorrupt):
-		reason, msg = "corrupt", "файл состояния повреждён"
+		reason, msg = "corrupt", "state file is corrupt"
 	case err != nil:
-		log.Warn().Err(err).Str("file", path).Msg("файл состояния не прочитан: трафик в него не пишется")
+		log.Warn().Err(err).Str("file", path).Msg("state file not read: traffic is not written to it")
 		return traffic.Info{}, false
 	case s.DB != r.cfg.DB || s.DstDB != r.cfg.DstDB || s.Cluster != r.cfg.Cluster:
-		reason, msg = "mismatch", fmt.Sprintf("файл состояния записан для %q → %q (%s)", s.DB, s.DstDB, s.Cluster)
+		reason, msg = "mismatch", fmt.Sprintf("state file belongs to %q → %q (%s)", s.DB, s.DstDB, s.Cluster)
 	default:
 		return s.Traffic, true
 	}
 	to, mvErr := statefile.MoveAside(path, reason)
 	if mvErr != nil {
-		log.Warn().Err(mvErr).Str("file", path).Msg(msg + ", но не перенесён: трафик в него не пишется")
+		log.Warn().Err(mvErr).Str("file", path).Msg(msg + ", but not moved aside: traffic is not written to it")
 		return traffic.Info{}, false
 	}
-	log.Warn().Err(err).Str("file", path).Str("moved_to", to).Msg(msg + ": перенесён в сторону, счёт трафика — с нуля")
+	log.Warn().Err(err).Str("file", path).Str("moved_to", to).Msg(msg + ": moved aside, traffic is counted from zero")
 	return traffic.Info{}, true
 }
 
-// writeStateFile пишет в файл состояния накопленное: базу и счётчики процесса
-// с момента загрузки базы. Ошибка — WARN: файл только для наблюдения, репликация продолжается.
+// writeStateFile writes the accumulated traffic to the state file: the base plus the traffic of the
+// process after stateFrom, that is, since the start of the process or, after retakeState, since the
+// last successful write. An error is a WARN: the file is only for observation, replication
+// continues.
 func (r *Replicator) writeStateFile() {
 	snap := r.cfg.Traffic.Snapshot()
 	s := statefile.State{
@@ -95,16 +98,17 @@ func (r *Replicator) writeStateFile() {
 		Traffic: r.stateBase.Add(snap.Sub(r.stateFrom)),
 	}
 	if err := statefile.Write(r.cfg.StateFile, s); err != nil {
-		log.Warn().Err(err).Msg("файл состояния не записан")
+		log.Warn().Err(err).Msg("state file not written")
 		return
 	}
 	r.stateSaved = snap
 }
 
-// retakeState — аренду захватили не у себя: базой мог владеть другой процесс с этой
-// машины и дописать в файл свой трафик поверх нашего. Писатель останавливается, а
-// следующий startState загрузит файл заново и прибавит к нему трафик процесса только
-// после последней успешной записи — та уже вошла в файл, который загрузил другой процесс.
+// retakeState handles a lease that was not ours before the acquisition: another process on this
+// machine could have owned the database and added its traffic to the file on top of ours. The
+// writer is stopped, and the next startState will load the file again and add to it only the
+// traffic of the process after the last successful write: that write is already part of the file
+// that the other process loaded.
 func (r *Replicator) retakeState() {
 	if !r.stateLoaded {
 		return
@@ -114,7 +118,7 @@ func (r *Replicator) retakeState() {
 	r.stateFrom = r.stateSaved
 }
 
-// stopState останавливает писателя файла состояния; true — он был запущен.
+// stopState stops the writer of the state file; true means that it was running.
 func (r *Replicator) stopState() bool {
 	if r.stateStop == nil {
 		return false

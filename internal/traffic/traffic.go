@@ -1,4 +1,4 @@
-// Package traffic — счётчики байт через сокеты клиентов драйвера (их диалеры).
+// Package traffic counts bytes through the sockets of the driver clients (their dialers).
 package traffic
 
 import (
@@ -9,12 +9,12 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// Counters — счётчики байт через сокеты драйвера: In — получено, Out — отправлено.
-// Считаются реальные байты по сети (после TLS и сжатия), включая heartbeat,
-// RTT-мониторинг и аутентификацию; заголовки TCP/IP, ретрансмиты и DNS — нет.
+// Counters are the byte counters of the driver sockets: In is received, Out is sent.
+// They count the actual bytes on the network (after TLS and compression), including heartbeat, RTT
+// monitoring and authentication; TCP/IP headers, retransmissions and DNS are not counted.
 type Counters struct{ SrcIn, SrcOut, DstIn, DstOut atomic.Uint64 }
 
-// Info — снимок счётчиков Counters.
+// Info is a snapshot of Counters.
 type Info struct {
 	SrcIn  uint64 `json:"src_in"`
 	SrcOut uint64 `json:"src_out"`
@@ -22,17 +22,17 @@ type Info struct {
 	DstOut uint64 `json:"dst_out"`
 }
 
-// SrcDialer — диалер клиента источника: options.ClientOptions.SetDialer до подключения.
+// SrcDialer is the dialer of the source client: options.ClientOptions.SetDialer before connecting.
 func (t *Counters) SrcDialer() options.ContextDialer {
 	return countingDialer{in: &t.SrcIn, out: &t.SrcOut}
 }
 
-// DstDialer — диалер клиента цели.
+// DstDialer is the dialer of the target client.
 func (t *Counters) DstDialer() options.ContextDialer {
 	return countingDialer{in: &t.DstIn, out: &t.DstOut}
 }
 
-// Snapshot — текущие значения; у nil — нули.
+// Snapshot returns the current values; for nil, zeros.
 func (t *Counters) Snapshot() Info {
 	if t == nil {
 		return Info{}
@@ -40,20 +40,21 @@ func (t *Counters) Snapshot() Info {
 	return Info{SrcIn: t.SrcIn.Load(), SrcOut: t.SrcOut.Load(), DstIn: t.DstIn.Load(), DstOut: t.DstOut.Load()}
 }
 
-// Add — сумма счётчиков.
+// Add returns the sum of the counters.
 func (t Info) Add(o Info) Info {
 	return Info{SrcIn: t.SrcIn + o.SrcIn, SrcOut: t.SrcOut + o.SrcOut,
 		DstIn: t.DstIn + o.DstIn, DstOut: t.DstOut + o.DstOut}
 }
 
-// Sub — разность счётчиков; o — более ранний снимок тех же Counters, поэтому
-// ни одно поле не уходит в минус.
+// Sub returns the difference of the counters; o is an earlier snapshot of the same Counters, so no
+// field goes below zero.
 func (t Info) Sub(o Info) Info {
 	return Info{SrcIn: t.SrcIn - o.SrcIn, SrcOut: t.SrcOut - o.SrcOut,
 		DstIn: t.DstIn - o.DstIn, DstOut: t.DstOut - o.DstOut}
 }
 
-// countingDialer — как диалер драйвера по умолчанию (нулевой net.Dialer), но соединения считают байты.
+// countingDialer is like the default dialer of the driver (a zero net.Dialer), but its connections
+// count bytes.
 type countingDialer struct{ in, out *atomic.Uint64 }
 
 func (d countingDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
@@ -65,8 +66,8 @@ func (d countingDialer) DialContext(ctx context.Context, network, address string
 	return &countingConn{Conn: c, in: d.in, out: d.out}, nil
 }
 
-// countingConn считает переданные байты, в том числе при ошибке; ошибки не оборачивает:
-// драйвер различает таймауты через net.Error.
+// countingConn counts the transferred bytes, also on an error; it does not wrap errors: the driver
+// recognizes timeouts through net.Error.
 type countingConn struct {
 	net.Conn
 	in, out *atomic.Uint64
@@ -74,12 +75,12 @@ type countingConn struct {
 
 func (c *countingConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
-	c.in.Add(uint64(n)) //nolint:gosec // n из Read неотрицателен
+	c.in.Add(uint64(n)) //nolint:gosec // n from Read is not negative
 	return n, err
 }
 
 func (c *countingConn) Write(b []byte) (int, error) {
 	n, err := c.Conn.Write(b)
-	c.out.Add(uint64(n)) //nolint:gosec // n из Write неотрицателен
+	c.out.Add(uint64(n)) //nolint:gosec // n from Write is not negative
 	return n, err
 }

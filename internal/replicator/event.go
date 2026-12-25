@@ -12,34 +12,33 @@ type namespace struct {
 
 func (n namespace) String() string { return n.DB + "." + n.Coll }
 
-// event — нужные нам поля события change stream.
-// Документы держим как bson.Raw, чтобы передать на цель байт в байт,
-// без потери типов и порядка полей.
+// event holds the fields of a change stream event that we need.
+// Documents are kept as bson.Raw to pass them to the target byte for byte, without losing types and
+// field order.
 type event struct {
 	ID            bson.Raw       `bson:"_id"` // resume token
 	OperationType string         `bson:"operationType"`
 	ClusterTime   bson.Timestamp `bson:"clusterTime"`
 	NS            namespace      `bson:"ns"`
-	To            *namespace     `bson:"to"` // только для rename
+	To            *namespace     `bson:"to"` // only for rename
 	DocumentKey   bson.Raw       `bson:"documentKey"`
 	FullDocument  bson.Raw       `bson:"fullDocument"`
-	OpDesc        bson.Raw       `bson:"operationDescription"` // только для DDL
+	OpDesc        bson.Raw       `bson:"operationDescription"` // only for DDL
 }
 
-// toModel превращает DML-событие в идемпотентную операцию записи.
-// ok=false — событие не DML либо его нужно пропустить.
+// toModel turns a DML event into an idempotent write operation.
+// ok=false means that the event is not DML or must be skipped.
 func toModel(ev *event) (m mongo.WriteModel, ok bool) {
-	// На шардированном источнике documentKey содержит ещё и ключ шардирования,
-	// поэтому фильтруем строго по _id.
+	// On a sharded source documentKey also contains the shard key, so filter strictly by _id.
 	filter := bson.D{{Key: "_id", Value: ev.DocumentKey.Lookup("_id")}}
 
 	switch ev.OperationType {
 	case "insert", "replace", "update":
 		if len(ev.FullDocument) == 0 {
-			// update + updateLookup: к моменту чтения документа на источнике его уже нет.
-			// Если он удалён — следом в потоке придёт delete. Если коллекцию переименовали
-			// или пересоздали — update теряется: известное ограничение (a), см. README.
-			// Пропускаем в обоих случаях.
+			// update + updateLookup: by the time the document is read it is no longer on the
+			// source. If it was deleted, a delete comes next in the stream. If the collection was
+			// renamed or recreated, the update is lost: known limitation (a), see README. Skip it
+			// in both cases.
 			return nil, false
 		}
 		return mongo.NewReplaceOneModel().

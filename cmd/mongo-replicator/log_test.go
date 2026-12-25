@@ -16,26 +16,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// restoreLogger возвращает log.Logger после теста: setupLog его подменяет
+// restoreLogger restores log.Logger after the test: setupLog replaces it
 func restoreLogger(t *testing.T) {
 	t.Helper()
 	saved := log.Logger
 	t.Cleanup(func() { log.Logger = saved })
 }
 
-// jsonLines разбирает вывод JSON-приёмника построчно
+// jsonLines parses the output of the JSON writer line by line
 func jsonLines(t *testing.T, s string) []map[string]any {
 	t.Helper()
 	res := make([]map[string]any, 0, strings.Count(s, "\n"))
 	for line := range strings.Lines(s) {
 		var m map[string]any
-		require.NoError(t, json.Unmarshal([]byte(line), &m), "строка не JSON: %q", line)
+		require.NoError(t, json.Unmarshal([]byte(line), &m), "line is not JSON: %q", line)
 		res = append(res, m)
 	}
 	return res
 }
 
-// messages — значения поля m по строкам JSON
+// messages are the values of the field m by JSON lines
 func messages(t *testing.T, s string) []string {
 	t.Helper()
 	lines := jsonLines(t, s)
@@ -46,60 +46,60 @@ func messages(t *testing.T, s string) []string {
 	return res
 }
 
-// ansi — цветовые escape-последовательности ConsoleWriter
+// ansi is the color escape sequences of ConsoleWriter
 var ansi = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 func TestNewLoggerConsoleText(t *testing.T) {
 	var cons bytes.Buffer
 	l := newLogger(&cons, true, zerolog.InfoLevel, nil, zerolog.InfoLevel)
 
-	l.Info().Str("k", "v").Msg("привет")
-	l.Error().Err(errors.New("сломалось")).Msg("ошибка")
+	l.Info().Str("k", "v").Msg("hello")
+	l.Error().Err(errors.New("it broke")).Msg("error")
 	out := ansi.ReplaceAllString(cons.String(), "")
 
 	assert.Contains(t, out, "INF")
-	assert.Contains(t, out, "привет")
+	assert.Contains(t, out, "hello")
 	assert.Contains(t, out, "k=v")
 	assert.Contains(t, out, "ERR")
-	assert.Contains(t, out, `e="сломалось"`)
-	// имена полей рассинхронизированы с ConsoleWriter — служебные поля вылезут как key=value
+	assert.Contains(t, out, `e="it broke"`)
+	// if the field names are out of sync with ConsoleWriter, the standard fields (level, time, message) show up as key=value
 	for _, f := range []string{"m=", "l=", "t="} {
 		assert.NotContains(t, out, f)
 	}
-	assert.False(t, json.Valid([]byte(strings.SplitN(out, "\n", 2)[0])), "в терминале ожидался текст")
+	assert.False(t, json.Valid([]byte(strings.SplitN(out, "\n", 2)[0])), "text is expected in a terminal")
 }
 
 func TestNewLoggerConsoleJSON(t *testing.T) {
 	var cons bytes.Buffer
 	l := newLogger(&cons, false, zerolog.InfoLevel, nil, zerolog.InfoLevel)
 
-	l.Info().Msg("привет")
-	l.Error().Err(errors.New("сломалось")).Msg("ошибка")
+	l.Info().Msg("hello")
+	l.Error().Err(errors.New("it broke")).Msg("error")
 	lines := jsonLines(t, cons.String())
 
 	require.Len(t, lines, 2)
-	assert.Equal(t, "привет", lines[0]["m"])
+	assert.Equal(t, "hello", lines[0]["m"])
 	assert.Equal(t, "info", lines[0]["l"])
 	assert.NotEmpty(t, lines[0]["t"])
 	assert.Equal(t, "error", lines[1]["l"])
-	assert.Equal(t, "сломалось", lines[1]["e"])
+	assert.Equal(t, "it broke", lines[1]["e"])
 }
 
 func TestNewLoggerFileJSON(t *testing.T) {
 	var cons, file bytes.Buffer
 	l := newLogger(&cons, true, zerolog.InfoLevel, &file, zerolog.InfoLevel)
 
-	l.Info().Msg("привет")
-	l.Warn().Err(errors.New("сломалось")).Msg("ошибка")
+	l.Info().Msg("hello")
+	l.Warn().Err(errors.New("it broke")).Msg("error")
 	lines := jsonLines(t, file.String())
 
 	require.Len(t, lines, 2)
-	assert.Equal(t, "привет", lines[0]["m"])
+	assert.Equal(t, "hello", lines[0]["m"])
 	assert.Equal(t, "info", lines[0]["l"])
 	assert.NotEmpty(t, lines[0]["t"])
 	assert.Equal(t, "warn", lines[1]["l"])
-	assert.Equal(t, "сломалось", lines[1]["e"])
-	assert.Contains(t, cons.String(), "привет")
+	assert.Equal(t, "it broke", lines[1]["e"])
+	assert.Contains(t, cons.String(), "hello")
 }
 
 func TestNewLoggerLevels(t *testing.T) {
@@ -109,9 +109,9 @@ func TestNewLoggerLevels(t *testing.T) {
 		consLvl, fileLv zerolog.Level
 		want            want
 	}{
-		{"консоль info, файл debug", zerolog.InfoLevel, zerolog.DebugLevel,
+		{"console info, file debug", zerolog.InfoLevel, zerolog.DebugLevel,
 			want{cons: []string{"info", "warn"}, file: []string{"debug", "info", "warn"}}},
-		{"консоль debug, файл warn", zerolog.DebugLevel, zerolog.WarnLevel,
+		{"console debug, file warn", zerolog.DebugLevel, zerolog.WarnLevel,
 			want{cons: []string{"debug", "info", "warn"}, file: []string{"warn"}}},
 	}
 	for _, c := range cases {
@@ -142,7 +142,7 @@ func TestNewLoggerNoFile(t *testing.T) {
 	assert.Equal(t, []string{"warn"}, messages(t, cons.String()))
 }
 
-// captureStdout подменяет os.Stdout файлом (не терминал → JSON) на время теста
+// captureStdout replaces os.Stdout with a file (not a terminal → JSON) for the duration of the test
 func captureStdout(t *testing.T) *os.File {
 	t.Helper()
 	f, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
@@ -159,7 +159,7 @@ func captureStdout(t *testing.T) *os.File {
 func TestSetupLogNoDir(t *testing.T) {
 	restoreLogger(t)
 	captureStdout(t)
-	opts := commonOptions{LogLevel: "info", LogFile: filepath.Join(t.TempDir(), "нет", "r.log"), LogFileLevel: "info"}
+	opts := commonOptions{LogLevel: "info", LogFile: filepath.Join(t.TempDir(), "missing", "r.log"), LogFileLevel: "info"}
 
 	f, err := setupLog(opts)
 
@@ -178,36 +178,36 @@ func TestSetupLogCreateMode(t *testing.T) {
 	fi, err := os.Stat(path)
 
 	require.NoError(t, err)
-	// umask может только снять биты: прочим — ничего, группе — не больше чтения
-	assert.Zero(t, fi.Mode().Perm()&^0o640, "права %o", fi.Mode().Perm())
+	// umask can only clear bits: nothing for others, no more than read for the group
+	assert.Zero(t, fi.Mode().Perm()&^0o640, "permissions %o", fi.Mode().Perm())
 }
 
 func TestSetupLogAppend(t *testing.T) {
 	restoreLogger(t)
 	stdout := captureStdout(t)
 	path := filepath.Join(t.TempDir(), "r.log")
-	const old = "старая строка\n"
+	const old = "old line\n"
 	require.NoError(t, os.WriteFile(path, []byte(old), 0o600))
 
 	f, err := setupLog(commonOptions{LogLevel: "warn", LogFile: path, LogFileLevel: "debug"})
 	require.NoError(t, err)
 	require.NotNil(t, f)
 	t.Cleanup(func() { _ = f.Close() })
-	log.Debug().Msg("отладка")
+	log.Debug().Msg("debug message")
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	cons, err := os.ReadFile(stdout.Name())
 	require.NoError(t, err)
 
-	require.True(t, strings.HasPrefix(string(data), old), "старое содержимое затёрто: %q", data)
+	require.True(t, strings.HasPrefix(string(data), old), "old content is overwritten: %q", data)
 	lines := jsonLines(t, strings.TrimPrefix(string(data), old))
 	require.Len(t, lines, 2)
-	assert.Equal(t, "лог", lines[0]["m"])
+	assert.Equal(t, "log", lines[0]["m"])
 	assert.Equal(t, "warn/json", lines[0]["console"])
 	assert.Equal(t, path, lines[0]["file"])
 	assert.Equal(t, "debug", lines[0]["file_level"])
-	assert.Equal(t, "отладка", lines[1]["m"])
-	assert.Empty(t, cons, "консоль warn: ни «лог», ни DEBUG в stdout не попали")
+	assert.Equal(t, "debug message", lines[1]["m"])
+	assert.Empty(t, cons, "console warn: neither \"log\" nor DEBUG got to stdout")
 }
 
 func TestSetupLogNoFile(t *testing.T) {
@@ -215,10 +215,11 @@ func TestSetupLogNoFile(t *testing.T) {
 	stdout := captureStdout(t)
 	dir := t.TempDir()
 	t.Chdir(dir)
-	// typed-nil *os.File в MultiLevelWriter не роняет консоль, а только зовёт ErrorHandler
+	// a typed-nil *os.File in MultiLevelWriter does not crash the console, it only calls
+	// ErrorHandler
 	savedHandler := zerolog.ErrorHandler
-	// обработчик зовётся из пишущей горутины — только assert
-	zerolog.ErrorHandler = func(err error) { assert.NoError(t, err, "запись лога") }
+	// the handler is called from the writing goroutine, so only assert
+	zerolog.ErrorHandler = func(err error) { assert.NoError(t, err, "log write") }
 	t.Cleanup(func() { zerolog.ErrorHandler = savedHandler })
 
 	f, err := setupLog(commonOptions{LogLevel: "info", LogFileLevel: "info"})
@@ -228,11 +229,11 @@ func TestSetupLogNoFile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, f)
 	require.NoError(t, readDirErr)
-	assert.Empty(t, entries, "файл лога создан без --log-file")
+	assert.Empty(t, entries, "log file is created without --log-file")
 	require.NoError(t, readErr)
 	lines := jsonLines(t, string(cons))
 	require.Len(t, lines, 1)
-	assert.Equal(t, "лог", lines[0]["m"])
+	assert.Equal(t, "log", lines[0]["m"])
 	assert.Equal(t, "info/json", lines[0]["console"])
 	assert.Empty(t, lines[0]["file"])
 	assert.Contains(t, lines[0], "file")

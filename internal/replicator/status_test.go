@@ -19,8 +19,8 @@ import (
 	"github.com/sergey-frv/mongo-replicator/internal/traffic"
 )
 
-// lazyClient — клиент без сервера: mongo.Connect не подключается сразу, операции
-// падают по таймауту выбора сервера.
+// lazyClient is a client without a server: mongo.Connect does not connect at once, operations fail
+// on the server selection timeout.
 func lazyClient(t *testing.T) *mongo.Client {
 	t.Helper()
 	c, err := mongo.Connect(options.Client().ApplyURI("mongodb://127.0.0.1:1").
@@ -45,7 +45,7 @@ func TestStatusInitial(t *testing.T) {
 	assert.Equal(t, "shop", s.DB)
 	assert.Equal(t, "shop_v2", s.DstDB)
 	assert.Equal(t, StateStarting, s.State)
-	assert.Equal(t, time.Duration(-1), s.Lag, "лаг неизвестен до первого прогресса")
+	assert.Equal(t, time.Duration(-1), s.Lag, "lag is unknown before the first progress message")
 	assert.WithinDuration(t, time.Now(), s.Started, time.Second)
 	assert.Nil(t, s.LastBatch)
 	assert.Nil(t, s.LastDDL)
@@ -80,7 +80,7 @@ func TestBatchCounts(t *testing.T) {
 func TestBatchInfo(t *testing.T) {
 	at := time.Date(2026, 10, 15, 12, 1, 34, 0, time.UTC)
 
-	assert.Nil(t, batchInfo(&batch{}, at), "пустая пачка не описывается")
+	assert.Nil(t, batchInfo(&batch{}, at), "an empty batch has no info")
 
 	m := mongo.NewDeleteOneModel()
 	var b batch
@@ -102,12 +102,12 @@ func TestBatchInfo(t *testing.T) {
 
 	bi = batchInfo(&b, at)
 
-	assert.Equal(t, []string{"links", "clicks", "a"}, bi.Colls, "первые maxBatchColls в порядке появления")
+	assert.Equal(t, []string{"links", "clicks", "a"}, bi.Colls, "the first maxBatchColls in the order of appearance")
 	assert.Equal(t, 2, bi.More)
 	assert.Equal(t, OpCounts{Ins: 1, Upd: 1, Rep: 3, Del: 1}, bi.Ops)
 }
 
-// Неудачная запись пачки не попадает в LastBatch.
+// A failed write of a batch does not get into LastBatch.
 func TestFlushErrorKeepsLastBatch(t *testing.T) {
 	r := New(nil, lazyClient(t), Config{DB: "d"})
 	holdLease(r)
@@ -125,7 +125,7 @@ func TestFlushEmptyKeepsLastBatch(t *testing.T) {
 
 	require.NoError(t, r.flush(context.Background()))
 
-	assert.Same(t, prev, r.Status().LastBatch, "пустой flush (простой) последнюю пачку не затирает")
+	assert.Same(t, prev, r.Status().LastBatch, "an empty flush (idle) does not overwrite the last batch")
 }
 
 func TestApplyDDLSkippedStatus(t *testing.T) {
@@ -134,11 +134,11 @@ func TestApplyDDLSkippedStatus(t *testing.T) {
 		ev                          event
 		wantOp, wantNS, wantDetails string
 	}{
-		{"не поддерживается", event{OperationType: "modify", NS: namespace{"d", "c"}},
-			"modify", "d.c", "не поддерживается, пропущено"},
+		{"not supported", event{OperationType: "modify", NS: namespace{"d", "c"}},
+			"modify", "d.c", "not supported, skipped"},
 		{"view", event{OperationType: "create", NS: namespace{"d", "v"},
 			OpDesc: mustMarshal(t, bson.D{{Key: "viewOn", Value: "c"}})},
-			"create", "d.v", "view, пропущено"},
+			"create", "d.v", "view, skipped"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			quietLog(t)
@@ -157,7 +157,7 @@ func TestApplyDDLSkippedStatus(t *testing.T) {
 	}
 }
 
-// Ошибка DDL не обновляет LastDDL.
+// A DDL error does not update LastDDL.
 func TestApplyDDLErrorKeepsLastDDL(t *testing.T) {
 	r := New(nil, lazyClient(t), Config{DB: "d"})
 	holdLease(r)
@@ -204,11 +204,11 @@ func TestSetRetry(t *testing.T) {
 	assert.Equal(t, 1, s.Retry)
 	assert.Equal(t, "bulk write: timeout", s.LastErr)
 
-	r.SetRetry(errors.New("ещё раз"))
+	r.SetRetry(errors.New("once more"))
 	s = r.Status()
 
-	assert.Equal(t, 2, s.Retry, "повторы подряд считаются")
-	assert.Equal(t, "ещё раз", s.LastErr)
+	assert.Equal(t, 2, s.Retry, "consecutive retries are counted")
+	assert.Equal(t, "once more", s.LastErr)
 
 	r.streamOpened()
 	s = r.Status()
@@ -221,11 +221,11 @@ func TestSetRetry(t *testing.T) {
 func TestStoppedError(t *testing.T) {
 	r := New(nil, nil, Config{DB: "d"})
 
-	r.stopped(context.Background(), errors.New("перманентная"))
+	r.stopped(context.Background(), errors.New("permanent"))
 	s := r.Status()
 
 	assert.Equal(t, StateStopped, s.State)
-	assert.Equal(t, "перманентная", s.LastErr)
+	assert.Equal(t, "permanent", s.LastErr)
 }
 
 func TestStoppedCanceled(t *testing.T) {
@@ -237,10 +237,10 @@ func TestStoppedCanceled(t *testing.T) {
 	s := r.Status()
 
 	assert.Equal(t, StateStopped, s.State)
-	assert.Empty(t, s.LastErr, "отмена вызывающим — не ошибка")
+	assert.Empty(t, s.LastErr, "cancellation by the caller is not an error")
 }
 
-// Копия из Status не меняется при последующих обновлениях.
+// A copy from Status does not change on later updates.
 func TestStatusCopyIsStable(t *testing.T) {
 	quietLog(t)
 	r := New(nil, lazyClient(t), Config{DB: "d"})
@@ -270,7 +270,7 @@ func TestStatusCopyIsStable(t *testing.T) {
 	assert.Equal(t, "shardCollection", r.Status().LastDDL.Op)
 }
 
-// Status читается из другой горутины, пока репликатор обновляет состояние (-race).
+// Status is read from another goroutine while the replicator updates the state (-race).
 func TestStatusConcurrent(t *testing.T) {
 	quietLog(t)
 	r := New(nil, nil, Config{DB: "d", Traffic: &traffic.Counters{}})

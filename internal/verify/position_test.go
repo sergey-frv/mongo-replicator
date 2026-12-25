@@ -14,10 +14,10 @@ import (
 	"github.com/sergey-frv/mongo-replicator/internal/statefile"
 )
 
-// testIdent — пара баз и кластеры позиции в тестах.
+// testIdent is the pair of databases and the clusters of the position in tests.
 var testIdent = ident{DB: "src", DstDB: "dst", Cluster: "mongo-dst:27017", SrcCluster: "mongo-src:27017"}
 
-// objectID — ObjectId из hex-литерала.
+// objectID is an ObjectId from a hex literal.
 func objectID(t *testing.T, hex string) bson.ObjectID {
 	t.Helper()
 	id, err := bson.ObjectIDFromHex(hex)
@@ -32,37 +32,37 @@ func decimal(t *testing.T, s string) bson.Decimal128 {
 	return d
 }
 
-// fillReport — отчёт после n добавлений записей с _id int32.
+// fillReport is a report after adding n entries with an int32 _id.
 func fillReport(t *testing.T, n int) report {
 	t.Helper()
 	var r report
 	for i := range n {
-		require.NoError(t, r.add("src.c", rawID(t, int32(i)), "defect", nil, nil)) //nolint:gosec // n в пределах int32
+		require.NoError(t, r.add("src.c", rawID(t, int32(i)), "defect", nil, nil)) //nolint:gosec // n is within int32
 	}
 	return r
 }
 
-// testPaths — файлы сверки во временном каталоге.
+// testPaths returns the verification files in a temporary directory.
 func testPaths(t *testing.T) paths {
 	t.Helper()
 	base := filepath.Join(t.TempDir(), "dst")
 	return paths{position: base + ".json", lock: base + ".lock", defects: base + ".defects.json", unverified: base + ".unverified.json"}
 }
 
-// writeTestReports пишет оба отчёта files с одной записью.
+// writeTestReports writes both reports of files with one entry.
 func writeTestReports(t *testing.T, files paths) {
 	t.Helper()
 	require.NoError(t, writeReport(files.defects, fillReport(t, 1)), "defects")
 	require.NoError(t, writeReport(files.unverified, fillReport(t, 1)), "unverified")
 }
 
-// assertMovedAside — каждый из files перенесён в сторону ровно один раз с причиной reason.
+// assertMovedAside checks that each of files was moved aside exactly once with the given reason.
 func assertMovedAside(t *testing.T, reason string, files ...string) {
 	t.Helper()
 	for _, path := range files {
 		assert.NoFileExists(t, path)
 		moved, _ := filepath.Glob(path + "." + reason + "-*")
-		assert.Len(t, moved, 1, "перенесённые файлы %s", path)
+		assert.Len(t, moved, 1, "files moved aside from %s", path)
 	}
 }
 
@@ -82,8 +82,8 @@ func TestPositionPaths(t *testing.T) {
 	assert.DirExists(t, filepath.Join(dir, "verify"))
 }
 
-// Ключи после записи и чтения совпадают побайтно: тип _id сохраняется, порядок
-// полей вложенного документа тоже.
+// After writing and reading, the keys match byte for byte: the type of _id is preserved, and so is
+// the field order of a nested document.
 func TestPositionRoundTrip(t *testing.T) {
 	files := testPaths(t)
 	want := &position{
@@ -93,7 +93,7 @@ func TestPositionRoundTrip(t *testing.T) {
 		StreamTime: bson.Timestamp{T: 1791900100, I: 3},
 		Pending: []*item{
 			{ns: "c1", id: rawID(t, objectID(t, "65a1b2c3d4e5f60718293a4b")), first: at(10), last: at(20), tries: 2},
-			{ns: "c1", id: rawID(t, "строка"), first: at(11), last: at(11)},
+			{ns: "c1", id: rawID(t, "\u0441\u0442\u0440\u043e\u043a\u0430"), first: at(11), last: at(11)},
 			{ns: "c2", id: rawID(t, bson.D{{Key: "b", Value: int64(1)}, {Key: "a", Value: "x"}}), first: at(12), last: at(15)},
 			{ns: "c2", id: rawID(t, decimal(t, "1.10")), first: at(13), last: at(13)},
 		},
@@ -108,7 +108,7 @@ func TestPositionRoundTrip(t *testing.T) {
 	assert.Equal(t, want, got)
 }
 
-// Позиция без токена (поток не начат) и без ключей.
+// A position without a token (the stream has not been started) and without keys.
 func TestPositionRoundTripEmpty(t *testing.T) {
 	files := testPaths(t)
 	want := &position{ident: testIdent, Since: 1791900000, Pending: []*item{}}
@@ -120,7 +120,8 @@ func TestPositionRoundTripEmpty(t *testing.T) {
 	assert.Equal(t, want, got)
 }
 
-// Без --since сверка не начнётся (ErrNoSince): отчёты прошлой сверки остаются.
+// Without --since the verification will not start (ErrNoSince): the reports of the previous
+// verification stay.
 func TestLoadPositionMissing(t *testing.T) {
 	files := testPaths(t)
 	writeTestReports(t, files)
@@ -133,8 +134,8 @@ func TestLoadPositionMissing(t *testing.T) {
 	assert.FileExists(t, files.unverified)
 }
 
-// Начало заново с --since без позиции (её удалили) переносит отчёты прошлой
-// сверки: первая запись новой затёрла бы их.
+// Starting over with --since without a position (it was deleted) moves the reports of the previous
+// verification aside: the first write of the new one would overwrite them.
 func TestLoadPositionMissingFresh(t *testing.T) {
 	files := testPaths(t)
 	writeTestReports(t, files)
@@ -146,13 +147,14 @@ func TestLoadPositionMissingFresh(t *testing.T) {
 	assertMovedAside(t, "previous", files.defects, files.unverified)
 }
 
-// Битый файл переносится в сторону вместе с отчётами, сверка начинается с --since.
+// A corrupt file is moved aside together with the reports even without --since: the run then ends
+// with ErrNoSince.
 func TestLoadPositionCorrupt(t *testing.T) {
 	for name, content := range map[string]string{
-		"не JSON":     `{"db":`,
-		"битый _id":   `{"pending":[{"ns":"c","id":{"$oid":"zz"}}]}`,
-		"нет _id":     `{"pending":[{"ns":"c"}]}`,
-		"битый токен": `{"token":{"_data":{"$numberInt":"x"}}}`,
+		"not JSON":      `{"db":`,
+		"corrupt _id":   `{"pending":[{"ns":"c","id":{"$oid":"zz"}}]}`,
+		"no _id":        `{"pending":[{"ns":"c"}]}`,
+		"corrupt token": `{"token":{"_data":{"$numberInt":"x"}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			files := testPaths(t)
@@ -168,14 +170,14 @@ func TestLoadPositionCorrupt(t *testing.T) {
 	}
 }
 
-// Позиция другой пары баз или других кластеров при заданной --since переносится
-// в сторону вместе с отчётами.
+// A position of another pair of databases or other clusters, with --since set, is moved aside
+// together with the reports.
 func TestLoadPositionMismatch(t *testing.T) {
 	for name, written := range map[string]ident{
-		"база источника":    {DB: "other", DstDB: "dst", Cluster: "mongo-dst:27017", SrcCluster: "mongo-src:27017"},
-		"база цели":         {DB: "src", DstDB: "other", Cluster: "mongo-dst:27017", SrcCluster: "mongo-src:27017"},
-		"кластер цели":      {DB: "src", DstDB: "dst", Cluster: "other:27017", SrcCluster: "mongo-src:27017"},
-		"кластер источника": {DB: "src", DstDB: "dst", Cluster: "mongo-dst:27017", SrcCluster: "other:27017"},
+		"source database": {DB: "other", DstDB: "dst", Cluster: "mongo-dst:27017", SrcCluster: "mongo-src:27017"},
+		"target database": {DB: "src", DstDB: "other", Cluster: "mongo-dst:27017", SrcCluster: "mongo-src:27017"},
+		"target cluster":  {DB: "src", DstDB: "dst", Cluster: "other:27017", SrcCluster: "mongo-src:27017"},
+		"source cluster":  {DB: "src", DstDB: "dst", Cluster: "mongo-dst:27017", SrcCluster: "other:27017"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			files := testPaths(t)
@@ -191,8 +193,8 @@ func TestLoadPositionMismatch(t *testing.T) {
 	}
 }
 
-// Без --since позиция другой сверки — ошибка, файлы остаются на месте: опечатка
-// в --db или URI не отрывает настоящую позицию.
+// Without --since a position of another verification is an error, the files stay in place: a typo
+// in --db or in a URI does not detach the real position.
 func TestLoadPositionMismatchNoSince(t *testing.T) {
 	files := testPaths(t)
 	written := ident{DB: "other", DstDB: "dst", Cluster: "mongo-dst:27017", SrcCluster: "mongo-src:27017"}
@@ -207,11 +209,11 @@ func TestLoadPositionMismatchNoSince(t *testing.T) {
 	assert.FileExists(t, files.defects)
 	assert.FileExists(t, files.unverified)
 	moved, _ := filepath.Glob(files.position + ".mismatch-*")
-	assert.Empty(t, moved, "перенесённые файлы")
+	assert.Empty(t, moved, "files moved aside")
 }
 
-// Запись отчёта читается обратно: _id побайтно, документы — canonical
-// extended JSON, null — документа нет.
+// A report entry is read back: _id byte for byte, the documents are canonical extended JSON, null
+// means that there is no document.
 func TestReportRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dst.defects.json")
 	id := rawID(t, int64(42))
@@ -230,7 +232,7 @@ func TestReportRoundTrip(t *testing.T) {
 	assert.Equal(t, id, gotID)
 }
 
-// Файлы сверки — только владельцу: в отчётах документы баз.
+// The verification files are for the owner only: the reports contain documents of the databases.
 func TestWriteReportPrivate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dst.defects.json")
 
@@ -241,19 +243,19 @@ func TestWriteReportPrivate(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
 }
 
-// Пустой отчёт — "[]": отчёт прошлого запуска не остаётся.
+// An empty report is "[]": the report of the previous run does not remain.
 func TestWriteReportEmpty(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dst.defects.json")
 	require.NoError(t, os.WriteFile(path, []byte(`[{"ns":"old"}]`), 0o600))
 
 	require.NoError(t, writeReport(path, nil))
 
-	b, err := os.ReadFile(path) //nolint:gosec // путь из t.TempDir
+	b, err := os.ReadFile(path) //nolint:gosec // the path comes from t.TempDir
 	require.NoError(t, err)
 	assert.Equal(t, "[]", string(b))
 }
 
-// Документ длиннее reportDocMax обрезается до него с «…» в конце.
+// A document longer than reportDocMax is truncated to it, with "…" at the end.
 func TestReportTruncatesDocument(t *testing.T) {
 	var r report
 
@@ -279,11 +281,11 @@ func TestTruncate(t *testing.T) {
 		n    int
 		want string
 	}{
-		"короче предела":     {s: "abc", n: 4, want: "abc"},
-		"ровно предел":       {s: "абв", n: 6, want: "абв"},
-		"срез по границе":    {s: "абв", n: 5, want: "а…"},
-		"срез посреди буквы": {s: "абвг", n: 6, want: "а…"},
-		"ASCII":              {s: "abcdef", n: 5, want: "ab…"},
+		"shorter than the limit":        {s: "abc", n: 4, want: "abc"},
+		"exactly the limit":             {s: "\u0430\u0431\u0432", n: 6, want: "\u0430\u0431\u0432"},
+		"cut at a rune boundary":        {s: "\u0430\u0431\u0432", n: 5, want: "\u0430…"},
+		"cut in the middle of a letter": {s: "\u0430\u0431\u0432\u0433", n: 6, want: "\u0430…"},
+		"ASCII":                         {s: "abcdef", n: 5, want: "ab…"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tc.want, truncate(tc.s, tc.n))
@@ -291,8 +293,8 @@ func TestTruncate(t *testing.T) {
 	}
 }
 
-// Файлы сверки лежат в подкаталоге verify/: сводка трафика считает только файл
-// состояния репликатора.
+// The verification files are in the subdirectory verify/: the traffic summary counts only the state
+// file of the replicator.
 func TestSummarySkipsVerifyDir(t *testing.T) {
 	dir := t.TempDir()
 	statePath, _ := statefile.Path(dir, "dst", "mongodb://mongo-dst:27017")
@@ -305,5 +307,5 @@ func TestSummarySkipsVerifyDir(t *testing.T) {
 	m, err := statefile.Summary(dir, time.Now(), time.Minute)
 
 	require.NoError(t, err)
-	assert.Equal(t, 1, m.Processes, "файлы состояния в сводке")
+	assert.Equal(t, 1, m.Processes, "state files in the summary")
 }

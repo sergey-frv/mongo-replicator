@@ -1,16 +1,16 @@
-# Цель репетиции: пустая mongo 4.4 (replica set из одного узла) с авторизацией.
-#   cp .env.example .env   # задать пароль root
+# Rehearsal target: an empty mongo 4.4 (single-node replica set) with authorization.
+#   cp .env.example .env   # set the root password
 #   docker compose up -d --wait
-# С хоста — только с directConnection=true: иначе драйвер пойдёт на localhost:27017
-# из конфигурации replica set, а там может быть другая mongod.
+# From the host, connect only with directConnection=true: otherwise the driver goes to localhost:27017
+# from the replica set configuration, where another mongod may be running.
 name: mongo-rehearsal
 
 services:
   mongo-target:
     image: mongo:4.4
-    # keyfile обязателен для replica set с авторизацией; генерируется в томе при первом
-    # старте (без openssl: его в образе может не быть). Официальный entrypoint создаёт
-    # root во временной mongod без --replSet/--keyFile, поэтому root есть до rs.initiate
+    # a replica set with authorization requires a keyfile; it is generated in the volume on the first
+    # start (without openssl: the image may not have it). The official entrypoint creates
+    # root in a temporary mongod without --replSet/--keyFile, so root exists before rs.initiate
     entrypoint:
       - bash
       - -c
@@ -25,17 +25,17 @@ services:
         chown mongodb:mongodb "$$key"
         exec docker-entrypoint.sh mongod --replSet rsrehearsal --keyFile "$$key" --bind_ip_all
     environment:
-      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?задайте в deploy/rehearsal/.env (образец — .env.example)}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?задайте в deploy/rehearsal/.env (образец — .env.example)}
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?set it in deploy/rehearsal/.env (see .env.example)}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?set it in deploy/rehearsal/.env (see .env.example)}
     ports:
       - "127.0.0.1:27117:27017"
     volumes:
       - rehearsal-data:/data/db
       - rehearsal-key:/data/key
     healthcheck:
-      # в образе 4.4 нет mongosh — старый шелл mongo; rs.status() в нём не бросает,
-      # а возвращает ok: 0 (94 — NotYetInitialized); isWritablePrimary в 4.4 нет — ismaster.
-      # --eval всегда exit 0 — поэтому явный quit
+      # the 4.4 image has no mongosh, so the old mongo shell is used; its rs.status() does not throw
+      # but returns ok: 0 (94 is NotYetInitialized); 4.4 has no isWritablePrimary, hence ismaster.
+      # --eval always exits with 0, hence the explicit quit
       test:
         - CMD-SHELL
         - >-

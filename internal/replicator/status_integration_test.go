@@ -14,7 +14,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// Снимок статуса: поток открыт — «работает»; пачка DML и DDL видны в Status.
+// Status snapshot: the stream is open, so "running"; the DML batch and the DDL are visible in Status.
 func TestIntegrationStatus(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -43,7 +43,7 @@ func TestIntegrationStatus(t *testing.T) {
 	s := rn.r.Status()
 	assert.Equal(t, StateRunning, s.State)
 	assert.EqualValues(t, 4, s.Applied)
-	require.NotNil(t, s.LastBatch, "DML перед DDL записан пачкой")
+	require.NotNil(t, s.LastBatch, "DML before the DDL is written as a batch")
 	assert.False(t, s.LastBatch.At.Before(started))
 	ops := s.LastBatch.Ops
 	assert.Positive(t, ops.Ins+ops.Upd+ops.Rep+ops.Del)
@@ -53,26 +53,26 @@ func TestIntegrationStatus(t *testing.T) {
 	assert.Equal(t, db+".a", s.LastDDL.NS)
 	assert.Equal(t, "a_v", s.LastDDL.Details)
 	assert.False(t, s.LastDDL.At.Before(started))
-	require.NotNil(t, s.Machine, "первая сводка — сразу после старта")
-	assert.Equal(t, 1, s.Machine.Processes, "в каталоге — только файл этого процесса")
+	require.NotNil(t, s.Machine, "the first summary comes right after the start")
+	assert.Equal(t, 1, s.Machine.Processes, "only the file of this process is in the directory")
 
-	// прогресс — после остановки: lastLog принадлежит горутине Run
+	// progress after the stop: lastLog belongs to the goroutine of Run
 	rn.stop()
 	rn.r.lastLog = time.Now().Add(-20 * time.Second)
 	rn.r.logProgress(ctx)
 
 	s = rn.r.Status()
-	assert.GreaterOrEqual(t, s.Lag, time.Duration(0), "позиция сохранена, источник доступен")
+	assert.GreaterOrEqual(t, s.Lag, time.Duration(0), "position is saved, the source is reachable")
 	assert.False(t, s.AppliedAt.IsZero())
 }
 
-// Временная ошибка, повтор в main и успешный повторный Run: состояние снова «работает».
+// A temporary error, a retry in main and a successful repeated Run: the state is "running" again.
 func TestIntegrationStatusRetry(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
 	defer cancel()
 
-	// уникальный индекс только на цели: второй документ с тем же code она не примет
+	// a unique index only on the target: it will not accept a second document with the same code
 	dstC := dstClient.Database(db).Collection("c")
 	_, err := dstC.Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys:    bson.D{{Key: "code", Value: 1}},
@@ -95,7 +95,7 @@ func TestIntegrationStatusRetry(t *testing.T) {
 	assert.Equal(t, StateStopped, s.State)
 	assert.Equal(t, runErr.Error(), s.LastErr)
 
-	// как цикл повторов main
+	// like the retry loop of main
 	r.SetRetry(runErr)
 
 	s = r.Status()
@@ -116,5 +116,5 @@ func TestIntegrationStatusRetry(t *testing.T) {
 
 	s = r.Status()
 	assert.Equal(t, StateStopped, s.State)
-	assert.Empty(t, s.LastErr, "остановка отменой — не ошибка")
+	assert.Empty(t, s.LastErr, "a stop by cancellation is not an error")
 }

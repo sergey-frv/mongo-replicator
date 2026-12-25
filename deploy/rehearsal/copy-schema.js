@@ -1,35 +1,35 @@
-// Копирует схему базы источника на пустую цель репетиции: коллекции с опциями,
-// индексы, views. Данные не читаются. Результат проверяет
+// Copies the schema of the source database to the empty rehearsal target: collections with
+// their options, indexes, views. Data is not read. The result is checked by
 // mongo-replicator verify --schema-only.
-// Запуск — mongosh с хоста:
-//   SRC_URI=... DST_URI=... DB=<база источника> DST_DB=<база цели> mongosh --nodb --quiet copy-schema.js
-// DST_DB по умолчанию — как DB. Пользователь в URI без пароля — пароль спросит скрипт.
-// Цель должна быть пустой: если в DST_DB уже есть коллекции, скрипт ничего не делает.
+// Run with mongosh from the host:
+//   SRC_URI=... DST_URI=... DB=<source database> DST_DB=<target database> mongosh --nodb --quiet copy-schema.js
+// DST_DB defaults to DB. If a URI has a user without a password, the script asks for the password.
+// The target must be empty: if DST_DB already has collections, the script does nothing.
 
-// служебная коллекция репликатора (internal/replicator: ckptColl)
+// reserved collection of the replicator (internal/replicator: ckptColl)
 const ckptColl = '_replicator_checkpoint';
 
 function env(name, def) {
   const v = process.env[name] || def;
   if (!v) {
-    print(`задайте ${name}`);
+    print(`set ${name}`);
     quit(2);
   }
   return v;
 }
 
-// withPassword вставляет в URI пароль с терминала, если пользователь в нём есть, а пароля нет.
+// withPassword inserts a password from the terminal into the URI if it has a user but no password.
 function withPassword(side, uri) {
   const m = uri.match(/^(mongodb(?:\+srv)?:\/\/)([^@/]+)@(.*)$/);
   if (!m || m[2].includes(':')) {
     return uri;
   }
-  print(`пароль ${side} (${decodeURIComponent(m[2])}):`);
+  print(`password for the ${side} (${decodeURIComponent(m[2])}):`);
   return `${m[1]}${m[2]}:${encodeURIComponent(passwordPrompt())}@${m[3]}`;
 }
 
-// withoutCollationVersion — version в collation задаёт сервер (версия ICU), с другой
-// версией ICU цель отвергла бы её
+// withoutCollationVersion removes version from the collation: the server sets it (the ICU
+// version), and a target with another ICU version would reject it
 function withoutCollationVersion(doc) {
   if (doc.collation) {
     delete doc.collation.version;
@@ -37,22 +37,22 @@ function withoutCollationVersion(doc) {
   return doc;
 }
 
-// fail печатает, на чём остановилась копия, и выходит: что создано до этого,
-// осталось на цели — перед повтором её нужно очистить.
+// fail prints where the copy stopped and exits: what was created before that
+// stays on the target, which must be cleaned before a retry.
 function fail(what, e) {
-  print(`ошибка: ${what}: ${e.message}`);
-  print('копия схемы остановлена; созданное выше осталось на цели — удалите базу цели перед повтором');
+  print(`error: ${what}: ${e.message}`);
+  print('schema copy stopped; what was created above stays on the target: drop the target database before a retry');
   quit(1);
 }
 
 const dbName = env('DB');
 const dstName = env('DST_DB', dbName);
-const src = new Mongo(withPassword('источника', env('SRC_URI'))).getDB(dbName);
-const dst = new Mongo(withPassword('цели', env('DST_URI'))).getDB(dstName);
+const src = new Mongo(withPassword('source', env('SRC_URI'))).getDB(dbName);
+const dst = new Mongo(withPassword('target', env('DST_URI'))).getDB(dstName);
 
 const existing = dst.getCollectionInfos({}, { nameOnly: true }).map((c) => c.name);
 if (existing.length > 0) {
-  print(`цель ${dstName} не пустая (${existing.join(', ')}): схема копируется только на пустую базу`);
+  print(`target ${dstName} is not empty (${existing.join(', ')}): the schema is copied only to an empty database`);
   quit(1);
 }
 
@@ -62,24 +62,24 @@ const infos = src
   .sort((a, b) => (a.name < b.name ? -1 : 1));
 const unknown = infos.filter((c) => c.type !== 'collection' && c.type !== 'view');
 if (unknown.length > 0) {
-  print(`неизвестный тип: ${unknown.map((c) => `${c.name} (${c.type})`).join(', ')}`);
+  print(`unknown type: ${unknown.map((c) => `${c.name} (${c.type})`).join(', ')}`);
   quit(1);
 }
 const colls = infos.filter((c) => c.type === 'collection');
 let views = infos.filter((c) => c.type === 'view');
 
-// 1. коллекции с опциями из listCollections как есть
+// 1. collections with the options from listCollections as is
 for (const c of colls) {
   const opts = withoutCollationVersion(c.options);
   try {
     dst.createCollection(c.name, opts);
   } catch (e) {
-    fail(`коллекция ${c.name}`, e);
+    fail(`collection ${c.name}`, e);
   }
-  print(`коллекция ${c.name} ${EJSON.stringify(opts)}`);
+  print(`collection ${c.name} ${EJSON.stringify(opts)}`);
 }
 
-// 2. индексы со всеми полями спецификации, кроме v и ns; _id_ создала сама коллекция
+// 2. indexes with all specification fields except v and ns; _id_ was created with the collection
 for (const c of colls) {
   const specs = src
     .getCollection(c.name)
@@ -99,19 +99,19 @@ for (const c of colls) {
       throw new Error(res.errmsg);
     }
   } catch (e) {
-    fail(`индексы ${c.name}`, e);
+    fail(`indexes of ${c.name}`, e);
   }
   for (const ix of specs) {
-    print(`индекс ${c.name}.${ix.name} ${EJSON.stringify(ix)}`);
+    print(`index ${c.name}.${ix.name} ${EJSON.stringify(ix)}`);
   }
 }
 
-// 3. views: view над другой view — после неё
+// 3. views: a view on another view is created after it
 while (views.length > 0) {
   const pending = new Set(views.map((v) => v.name));
   const ready = views.filter((v) => !pending.has(v.options.viewOn));
   if (ready.length === 0) {
-    print(`views ссылаются друг на друга по кругу: ${[...pending].join(', ')}`);
+    print(`views refer to each other in a cycle: ${[...pending].join(', ')}`);
     quit(1);
   }
   for (const v of ready) {
@@ -126,4 +126,4 @@ while (views.length > 0) {
   views = views.filter((v) => !ready.includes(v));
 }
 
-print(`схема ${dbName} скопирована в ${dstName}: коллекций ${colls.length}, views ${infos.length - colls.length}`);
+print(`schema of ${dbName} copied to ${dstName}: collections ${colls.length}, views ${infos.length - colls.length}`);

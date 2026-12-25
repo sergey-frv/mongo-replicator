@@ -11,8 +11,8 @@ import (
 	"golang.org/x/term"
 )
 
-// logLevels — значения --log-level и --log-file-level (choice уже проверен go-flags);
-// не zerolog.ParseLevel: тот принимает "1", "INFO", "trace"
+// logLevels are the values of --log-level and --log-file-level (choice is already checked by
+// go-flags); not zerolog.ParseLevel: that one accepts "1", "INFO", "trace"
 var logLevels = map[string]zerolog.Level{
 	"debug": zerolog.DebugLevel,
 	"info":  zerolog.InfoLevel,
@@ -20,18 +20,18 @@ var logLevels = map[string]zerolog.Level{
 	"error": zerolog.ErrorLevel,
 }
 
-// newLogger собирает логгер из двух приёмников; file == nil — только консоль.
-// Выставляет короткие имена полей zerolog.
+// newLogger builds a logger from two writers; file == nil means the console only. It sets the short
+// names of the zerolog fields.
 func newLogger(console io.Writer, consoleTTY bool, consoleLevel zerolog.Level,
 	file io.Writer, fileLevel zerolog.Level,
 ) zerolog.Logger {
-	// ConsoleWriter читает имена полей в момент записи, так что они общие для обоих приёмников
+	// ConsoleWriter reads the field names at the moment of writing, so they are common to both writers
 	zerolog.MessageFieldName = "m"
 	zerolog.ErrorFieldName = "e"
 	zerolog.LevelFieldName = "l"
 	zerolog.TimestampFieldName = "t"
 
-	// в терминале — текст для человека, при перенаправлении — JSON
+	// in a terminal, text for a person; when redirected, JSON
 	if consoleTTY {
 		console = zerolog.ConsoleWriter{Out: console, TimeFormat: time.RFC3339}
 	}
@@ -45,16 +45,16 @@ func newLogger(console io.Writer, consoleTTY bool, consoleLevel zerolog.Level,
 		Level(min(consoleLevel, fileLevel)).With().Timestamp().Logger()
 }
 
-// setupLog открывает файл (если задан), определяет TTY stdout, ставит log.Logger
-// и пишет строку «лог». Возвращает открытый файл (nil без --log-file).
-// Запись без буфера: os.Exit и сигналы ничего не теряют, Sync не нужен.
+// setupLog opens the file (if it is set), detects whether stdout is a TTY, sets log.Logger and
+// writes the line "log". It returns the open file (nil without --log-file). Writes are not
+// buffered: os.Exit and signals lose nothing, Sync is not needed.
 func setupLog(opts commonOptions) (*os.File, error) {
 	var f *os.File
 	if opts.LogFile != "" {
 		var err error
-		f, err = os.OpenFile(opts.LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640) //nolint:gosec // путь и права задаёт оператор (--log-file), группе — чтение
+		f, err = os.OpenFile(opts.LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640) //nolint:gosec // the operator sets the path and the permissions (--log-file), the group can read
 		if err != nil {
-			return nil, fmt.Errorf("открыть файл лога: %w", err)
+			return nil, fmt.Errorf("open log file: %w", err)
 		}
 	}
 
@@ -69,11 +69,12 @@ func setupLog(opts commonOptions) (*os.File, error) {
 	if f != nil {
 		ev = ev.Str("file_level", opts.LogFileLevel)
 	}
-	ev.Msg("лог")
+	ev.Msg("log")
 	return f, nil
 }
 
-// fileWriter — файл лога как приёмник; nil-файл — nil-интерфейс: typed-nil *os.File не равен nil.
+// fileWriter is the log file as a writer; a nil file is a nil interface: a typed-nil *os.File is
+// not equal to nil.
 func fileWriter(f *os.File) io.Writer {
 	if f == nil {
 		return nil
@@ -82,5 +83,5 @@ func fileWriter(f *os.File) io.Writer {
 }
 
 func stdoutTTY() bool {
-	return term.IsTerminal(int(os.Stdout.Fd())) //nolint:gosec // дескриптор stdout помещается в int
+	return term.IsTerminal(int(os.Stdout.Fd())) //nolint:gosec // the stdout descriptor fits into int
 }

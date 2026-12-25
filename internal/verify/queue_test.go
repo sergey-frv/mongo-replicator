@@ -8,14 +8,14 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// itemView — ключ пачки в виде для сравнения: _id int32 и времена в секундах.
+// itemView is a key of a batch in a form for comparison: an int32 _id and the times in seconds.
 type itemView struct {
 	id          int32
 	first, last uint32
 	tries       int
 }
 
-// batchView — пачка в виде для сравнения.
+// batchView is a batch in a form for comparison.
 type batchView struct {
 	ns  string
 	ids []int32
@@ -23,7 +23,7 @@ type batchView struct {
 
 func at(sec uint32) bson.Timestamp { return bson.Timestamp{T: sec} }
 
-// addAll учитывает события ключа с _id int32 в моменты secs.
+// addAll takes into account the events of a key with an int32 _id at the moments secs.
 func addAll(t *testing.T, q *queue, ns string, id int32, secs ...uint32) {
 	t.Helper()
 	for _, s := range secs {
@@ -31,11 +31,11 @@ func addAll(t *testing.T, q *queue, ns string, id int32, secs ...uint32) {
 	}
 }
 
-// takeNext берёт следующую пачку, она обязана быть.
+// takeNext takes the next batch, there must be one.
 func takeNext(t *testing.T, q *queue, pos uint32) batch {
 	t.Helper()
 	b, ok := q.next(at(pos))
-	require.True(t, ok, "нет готовой пачки при позиции %d", pos)
+	require.True(t, ok, "no ready batch at position %d", pos)
 	return b
 }
 
@@ -55,8 +55,8 @@ func batchViewOf(b batch) batchView {
 	return v
 }
 
-// failHot n раз берёт единственный готовый ключ и завершает проверку горячим
-// вердиктом при T1 = t1; возвращает причины done.
+// failHot takes the only ready key n times and finishes the check with a hot verdict at T1 = t1; it
+// returns the reasons from done.
 func failHot(t *testing.T, q *queue, n int, t1 uint32) []string {
 	t.Helper()
 	reasons := make([]string, 0, n)
@@ -73,8 +73,8 @@ func TestNewQueueBatchSize(t *testing.T) {
 		rate int
 		want int
 	}{
-		{name: "rate меньше 500", rate: 200, want: 200},
-		{name: "rate больше 500", rate: 1000, want: 500},
+		{name: "rate below 500", rate: 200, want: 200},
+		{name: "rate above 500", rate: 1000, want: 500},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -101,7 +101,7 @@ func TestQueueReadyByFirst(t *testing.T) {
 
 	b := takeNext(t, q, 11)
 
-	assert.Equal(t, []itemView{{id: 1, first: 10, last: 40}}, viewsOf(b), "частые события не откладывают готовность")
+	assert.Equal(t, []itemView{{id: 1, first: 10, last: 40}}, viewsOf(b), "frequent events do not delay readiness")
 }
 
 func TestQueueNotReadyAtPosition(t *testing.T) {
@@ -110,7 +110,7 @@ func TestQueueNotReadyAtPosition(t *testing.T) {
 
 	_, ok := q.next(at(10))
 
-	assert.False(t, ok, "позиция, равная first: события с этим временем могут быть применены не все")
+	assert.False(t, ok, "position equal to first: events with this time may be applied only in part")
 }
 
 func TestQueueBatchesByCollection(t *testing.T) {
@@ -134,8 +134,8 @@ func TestQueueBatchesByCollection(t *testing.T) {
 			{ns: "db.a", ids: []int32{2}},
 		},
 		[]batchView{batchViewOf(b1), batchViewOf(b2), batchViewOf(b3)})
-	assert.False(t, more, "db.c ещё не готова")
-	assert.Equal(t, 6, q.len(), "ключи на проверке остаются в очереди")
+	assert.False(t, more, "db.c is not ready yet")
+	assert.Equal(t, 6, q.len(), "keys being checked stay in the queue")
 }
 
 func TestQueueLimit(t *testing.T) {
@@ -146,7 +146,7 @@ func TestQueueLimit(t *testing.T) {
 
 	addAll(t, q, "db.a", 2, 10)
 
-	assert.False(t, fullAfterOne, "один ключ при пределе 2")
+	assert.False(t, fullAfterOne, "one key with a limit of 2")
 	assert.True(t, q.full())
 }
 
@@ -160,7 +160,7 @@ func TestQueueEventDuringCheckRequeued(t *testing.T) {
 
 	assert.Empty(t, reason)
 	assert.Equal(t, []itemView{{id: 1, first: 45, last: 50}}, viewsOf(takeNext(t, q, 100)),
-		"first — самое раннее событие позже T1=40")
+		"first is the earliest event after T1=40")
 }
 
 func TestQueueEventBeforeT1Settles(t *testing.T) {
@@ -172,7 +172,7 @@ func TestQueueEventBeforeT1Settles(t *testing.T) {
 	reason := q.done(b.items[0], defect, at(40))
 
 	assert.Empty(t, reason)
-	assert.Equal(t, 0, q.len(), "событие до T1=40 покрыто чтением S1")
+	assert.Equal(t, 0, q.len(), "the event before T1=40 is covered by the S1 read")
 }
 
 func TestQueueEventIn(t *testing.T) {
@@ -181,13 +181,13 @@ func TestQueueEventIn(t *testing.T) {
 		before, during []uint32
 		want           bool
 	}{
-		{name: "без событий", before: []uint32{5}, want: false},
-		{name: "равно T1", before: []uint32{5}, during: []uint32{10}, want: false},
-		{name: "внутри окна", before: []uint32{5}, during: []uint32{15}, want: true},
-		{name: "равно T2", before: []uint32{5}, during: []uint32{20}, want: true},
-		{name: "после T2", before: []uint32{5}, during: []uint32{25}, want: false},
-		{name: "промежуток до проверки пересекает окно", before: []uint32{5, 15}, want: true},
-		{name: "промежуток до проверки после окна", before: []uint32{25, 30}, want: false},
+		{name: "no events", before: []uint32{5}, want: false},
+		{name: "equal to T1", before: []uint32{5}, during: []uint32{10}, want: false},
+		{name: "inside the window", before: []uint32{5}, during: []uint32{15}, want: true},
+		{name: "equal to T2", before: []uint32{5}, during: []uint32{20}, want: true},
+		{name: "after T2", before: []uint32{5}, during: []uint32{25}, want: false},
+		{name: "interval before the check overlaps the window", before: []uint32{5, 15}, want: true},
+		{name: "interval before the check is after the window", before: []uint32{25, 30}, want: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -214,7 +214,7 @@ func TestQueueRename(t *testing.T) {
 	b := takeNext(t, q, 100)
 	assert.Equal(t, "db.b", b.ns)
 	assert.Equal(t, []itemView{{id: 2, first: 5, last: 11}, {id: 1, first: 10, last: 10}}, viewsOf(b))
-	assert.Equal(t, 2, q.len(), "одноимённые ключи слились")
+	assert.Equal(t, 2, q.len(), "keys with the same name merged")
 }
 
 func TestQueueRenameDuringCheck(t *testing.T) {
@@ -229,7 +229,7 @@ func TestQueueRenameDuringCheck(t *testing.T) {
 	next := takeNext(t, q, 100)
 	assert.Equal(t, "db.b", next.ns)
 	assert.Equal(t, []itemView{{id: 1, first: 30, last: 30}}, viewsOf(next),
-		"проверен под старым именем — повтор под новым после rename")
+		"checked under the old name: repeated under the new one after rename")
 }
 
 func TestQueueDrop(t *testing.T) {
@@ -243,9 +243,9 @@ func TestQueueDrop(t *testing.T) {
 	reason := q.done(busy.items[0], matched, at(40))
 
 	assert.Equal(t, batchView{ns: "db.a", ids: []int32{2}}, batchViewOf(batch{ns: "db.a", items: gone}),
-		"ждавшие ключи — «не проверено»")
-	assert.Equal(t, reasonDrop, reason, "ключ на проверке")
-	assert.Equal(t, 1, q.len(), "остался ключ db.b")
+		"waiting keys become unverified")
+	assert.Equal(t, reasonDrop, reason, "key being checked")
+	assert.Equal(t, 1, q.len(), "the db.b key is left")
 }
 
 func TestQueueDropThenRecreate(t *testing.T) {
@@ -259,7 +259,7 @@ func TestQueueDropThenRecreate(t *testing.T) {
 
 	assert.Equal(t, reasonDrop, reason)
 	assert.Equal(t, []itemView{{id: 1, first: 50, last: 50}}, viewsOf(takeNext(t, q, 100)),
-		"ключ пересозданной коллекции встал в очередь заново")
+		"the key of the recreated collection is queued again")
 }
 
 func TestQueueHotRetryFromEvent(t *testing.T) {
@@ -290,9 +290,9 @@ func TestQueueHas(t *testing.T) {
 	takeNext(t, q, 100)
 	addAll(t, q, "db.a", 2, 20)
 
-	assert.True(t, q.has("db.a", rawID(t, int32(1))), "ключ на проверке")
-	assert.True(t, q.has("db.a", rawID(t, int32(2))), "ждущий ключ")
-	assert.False(t, q.has("db.b", rawID(t, int32(1))), "тот же _id другой коллекции")
+	assert.True(t, q.has("db.a", rawID(t, int32(1))), "key being checked")
+	assert.True(t, q.has("db.a", rawID(t, int32(2))), "waiting key")
+	assert.False(t, q.has("db.b", rawID(t, int32(1))), "same _id of another collection")
 }
 
 func TestQueueAnyBefore(t *testing.T) {
@@ -301,11 +301,11 @@ func TestQueueAnyBefore(t *testing.T) {
 	takeNext(t, q, 100)
 	addAll(t, q, "db.a", 2, 20)
 
-	assert.True(t, q.anyBefore(at(11)), "ключ на проверке с first=10")
-	assert.False(t, q.anyBefore(at(10)), "first=10 не раньше 10")
+	assert.True(t, q.anyBefore(at(11)), "key being checked with first=10")
+	assert.False(t, q.anyBefore(at(10)), "first=10 is not before 10")
 }
 
-// Ошибка чтения: ключ возвращается без попытки, события проверки учтены.
+// A read error: the key returns without an attempt, the events of the check are taken into account.
 func TestQueueBack(t *testing.T) {
 	q := newQueue(500)
 	addAll(t, q, "db.a", 1, 10)
@@ -331,7 +331,8 @@ func TestQueueBackDropped(t *testing.T) {
 	assert.Equal(t, 0, q.len())
 }
 
-// Снимок для файла позиции: ключи на проверке — ждущими, с событиями проверки.
+// A snapshot for the position file: the keys being checked are saved as waiting, with the events of
+// the check.
 func TestQueueSnapshot(t *testing.T) {
 	q := newQueue(500)
 	addAll(t, q, "db.a", 1, 10)
@@ -343,11 +344,11 @@ func TestQueueSnapshot(t *testing.T) {
 
 	assert.Equal(t, []itemView{{id: 2, first: 5, last: 20}, {id: 1, first: 10, last: 40}},
 		viewsOf(batch{items: got}))
-	assert.False(t, got[1].busy, "ключ на проверке в снимке — ждущий")
+	assert.False(t, got[1].busy, "a key being checked is waiting in the snapshot")
 }
 
-// Без готовых ключей next запоминает позицию и не обходит очередь, пока не
-// появится ключ раньше неё: новый ключ, вернувшийся с проверки и сдвиг позиции.
+// Without ready keys next remembers the position and does not go through the queue until a key earlier than
+// it appears: a new key, one that returned from a check, and an advance of the position.
 func TestQueueNextFloor(t *testing.T) {
 	q := newQueue(500)
 	addAll(t, q, "db.a", 1, 20)
@@ -355,9 +356,9 @@ func TestQueueNextFloor(t *testing.T) {
 
 	addAll(t, q, "db.a", 2, 5)
 
-	assert.False(t, readyBefore, "ключ с first=20 при позиции 10")
-	assert.Equal(t, batchView{ns: "db.a", ids: []int32{2}}, batchViewOf(takeNext(t, q, 10)), "новый ключ раньше позиции")
-	assert.Equal(t, batchView{ns: "db.a", ids: []int32{1}}, batchViewOf(takeNext(t, q, 21)), "позиция сдвинулась")
+	assert.False(t, readyBefore, "key with first=20 at position 10")
+	assert.Equal(t, batchView{ns: "db.a", ids: []int32{2}}, batchViewOf(takeNext(t, q, 10)), "new key before the position")
+	assert.Equal(t, batchView{ns: "db.a", ids: []int32{1}}, batchViewOf(takeNext(t, q, 21)), "the position moved")
 }
 
 func TestQueueNextFloorRequeue(t *testing.T) {
@@ -369,14 +370,14 @@ func TestQueueNextFloorRequeue(t *testing.T) {
 
 	reason := q.done(b.items[0], matched, at(22))
 
-	assert.False(t, readyDuringCheck, "ключ на проверке")
+	assert.False(t, readyDuringCheck, "key being checked")
 	assert.Empty(t, reason)
 	assert.Equal(t, []itemView{{id: 1, first: 25, last: 25}}, viewsOf(takeNext(t, q, 30)),
-		"вернулся в очередь с событием после T1=22")
+		"returned to the queue with the event after T1=22")
 }
 
-// Переименованный ключ на проверке ложится на ждущий под новым именем: ждущий
-// поглощается, ключ вернётся в очередь со временем rename.
+// A renamed key being checked lands on a waiting one under the new name: the waiting one is
+// absorbed, the key will return to the queue with the time of the rename.
 func TestQueueRenameBusyOntoWaiting(t *testing.T) {
 	q := newQueue(500)
 	addAll(t, q, "db.a", 1, 10)
@@ -393,8 +394,9 @@ func TestQueueRenameBusyOntoWaiting(t *testing.T) {
 	assert.Equal(t, 1, q.len())
 }
 
-// Ждущий ключ переименован на ключ на проверке: тот проверял документ до
-// rename и вернётся в очередь со временем rename, хотя события ждущего — до T1.
+// A waiting key is renamed onto a key being checked: that one was checking the document from before
+// the rename and will return to the queue with the time of the rename, although the events of the
+// waiting one are before T1.
 func TestQueueRenameWaitingOntoBusy(t *testing.T) {
 	q := newQueue(500)
 	addAll(t, q, "db.b", 1, 2)
@@ -407,12 +409,12 @@ func TestQueueRenameWaitingOntoBusy(t *testing.T) {
 	assert.Empty(t, reason)
 	next := takeNext(t, q, 100)
 	assert.Equal(t, "db.b", next.ns)
-	assert.Equal(t, []itemView{{id: 1, first: 30, last: 30}}, viewsOf(next), "документ из db.a не проверен под db.b")
+	assert.Equal(t, []itemView{{id: 1, first: 30, last: 30}}, viewsOf(next), "the document from db.a was not checked under db.b")
 	assert.Equal(t, 1, q.len())
 }
 
-// Оба ключа на проверке: переименованный выходит из учёта, его done сливается с
-// оставшимся, и тот вернётся в очередь, если его T1 раньше rename.
+// Both keys are being checked: the renamed one is no longer tracked, its done is merged with the
+// remaining one, and that one will return to the queue if its T1 is earlier than the rename.
 func TestQueueRenameBothBusy(t *testing.T) {
 	q := newQueue(500)
 	addAll(t, q, "db.a", 1, 10)
@@ -428,6 +430,6 @@ func TestQueueRenameBothBusy(t *testing.T) {
 	assert.Empty(t, stayedReason)
 	next := takeNext(t, q, 100)
 	assert.Equal(t, "db.b", next.ns)
-	assert.Equal(t, []itemView{{id: 1, first: 30, last: 30}}, viewsOf(next), "rename позже T1=20 оставшегося")
+	assert.Equal(t, []itemView{{id: 1, first: 30, last: 30}}, viewsOf(next), "rename is later than T1=20 of the remaining key")
 	assert.Equal(t, 1, q.len())
 }

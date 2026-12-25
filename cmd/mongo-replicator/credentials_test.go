@@ -12,10 +12,10 @@ import (
 	mongoopts "go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// fakePrompter отдаёт заданный ответ и записывает приглашения.
+// fakePrompter gives the set answer and records the prompts.
 type fakePrompter struct {
 	terminal bool
-	answers  []string // по одному на вызов ReadPassword
+	answers  []string // one per call of ReadPassword
 	err      error
 	prompts  []string
 }
@@ -28,14 +28,14 @@ func (f *fakePrompter) ReadPassword(prompt string) (string, error) {
 		return "", f.err
 	}
 	if len(f.answers) == 0 {
-		return "", errors.New("неожиданный запрос пароля")
+		return "", errors.New("unexpected password prompt")
 	}
 	a := f.answers[0]
 	f.answers = f.answers[1:]
 	return a, nil
 }
 
-// clientOptions — разбор URI и поиск пароля одной стороны, как в prepareClients.
+// clientOptions is parsing the URI and finding the password of one side, as in prepareClients.
 func clientOptions(s side, p prompter) (*mongoopts.ClientOptions, bool, error) {
 	opts, err := parseURI(s)
 	if err != nil {
@@ -49,7 +49,7 @@ func clientOptions(s side, p prompter) (*mongoopts.ClientOptions, bool, error) {
 }
 
 func srcSide(uri string, fromFlag bool) side {
-	return side{name: "источник", uri: uri, envName: "SRC_URI", fromFlag: fromFlag}
+	return side{name: "source", uri: uri, envName: "SRC_URI", fromFlag: fromFlag}
 }
 
 func TestFlagGiven(t *testing.T) {
@@ -60,16 +60,16 @@ func TestFlagGiven(t *testing.T) {
 	}{
 		{"--src x", []string{"--src", "x", "--db", "a"}, true},
 		{"--src=x", []string{"--dst", "d", "--src=x"}, true},
-		{"нет аргументов (только env)", nil, false},
-		{"другие опции", []string{"--dst", "d", "--db", "a"}, false},
+		{"no arguments (env only)", nil, false},
+		{"other options", []string{"--dst", "d", "--db", "a"}, false},
 		{"--srcfoo", []string{"--srcfoo", "x"}, false},
-		{"значение другой опции через =", []string{"--db=--src"}, false},
-		{"после --", []string{"--dst", "d", "--", "--src"}, false},
-		{"одиночный дефис", []string{"-src", "x"}, false},
+		{"value of another option after =", []string{"--db=--src"}, false},
+		{"after --", []string{"--dst", "d", "--", "--src"}, false},
+		{"single dash", []string{"-src", "x"}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			assert.Equal(t, c.want, flagGiven(c.args, "src"), "--src передан")
+			assert.Equal(t, c.want, flagGiven(c.args, "src"), "--src is given")
 		})
 	}
 }
@@ -80,9 +80,9 @@ func TestClientOptionsNoUser(t *testing.T) {
 	opts, warn, err := clientOptions(srcSide("mongodb://h1:27017/?replicaSet=rs8", true), p)
 
 	require.NoError(t, err)
-	assert.Empty(t, p.prompts, "prompter не должен вызываться")
-	assert.False(t, warn, "WARN о пароле во флаге")
-	assert.Nil(t, opts.Auth, "без авторизации")
+	assert.Empty(t, p.prompts, "prompter must not be called")
+	assert.False(t, warn, "WARN about a password in a flag")
+	assert.Nil(t, opts.Auth, "no authentication")
 }
 
 func TestClientOptionsNoPrompt(t *testing.T) {
@@ -95,9 +95,9 @@ func TestClientOptionsNoPrompt(t *testing.T) {
 		warn     bool
 	}{
 		{"X509", "mongodb://CN=client@h1/?authMechanism=MONGODB-X509&tls=true", false, "CN=client", "", false},
-		{"x509 в нижнем регистре", "mongodb://CN=client@h1/?authMechanism=mongodb-x509&tls=true", false, "CN=client", "", false},
-		{"пароль в URI флагом", "mongodb://repl:s3cret@h1:27017/?authSource=admin", true, "repl", "s3cret", true},
-		{"пароль в URI из окружения", "mongodb://repl:s3cret@h1:27017/?authSource=admin", false, "repl", "s3cret", false},
+		{"x509 in lower case", "mongodb://CN=client@h1/?authMechanism=mongodb-x509&tls=true", false, "CN=client", "", false},
+		{"password in a URI from a flag", "mongodb://repl:s3cret@h1:27017/?authSource=admin", true, "repl", "s3cret", true},
+		{"password in a URI from the environment", "mongodb://repl:s3cret@h1:27017/?authSource=admin", false, "repl", "s3cret", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -106,11 +106,11 @@ func TestClientOptionsNoPrompt(t *testing.T) {
 			opts, warn, err := clientOptions(srcSide(c.uri, c.fromFlag), p)
 
 			require.NoError(t, err)
-			assert.Empty(t, p.prompts, "prompter не должен вызываться")
-			assert.Equal(t, c.warn, warn, "WARN о пароле во флаге")
-			require.NotNil(t, opts.Auth, "учётные данные из URI")
-			assert.Equal(t, c.user, opts.Auth.Username, "пользователь")
-			assert.Equal(t, c.password, opts.Auth.Password, "пароль")
+			assert.Empty(t, p.prompts, "prompter must not be called")
+			assert.Equal(t, c.warn, warn, "WARN about a password in a flag")
+			require.NotNil(t, opts.Auth, "credentials from the URI")
+			assert.Equal(t, c.user, opts.Auth.Username, "user name")
+			assert.Equal(t, c.password, opts.Auth.Password, "password")
 		})
 	}
 }
@@ -121,8 +121,8 @@ func TestClientOptionsPrompt(t *testing.T) {
 		uri      string
 		fromFlag bool
 	}{
-		{"нет пароля в URI", "mongodb://repl@h1:27017,h2:27017/?replicaSet=rs8&authSource=admin", true},
-		{"пустой пароль в URI", "mongodb://repl:@h1:27017,h2:27017/?authSource=admin", true},
+		{"no password in the URI", "mongodb://repl@h1:27017,h2:27017/?replicaSet=rs8&authSource=admin", true},
+		{"empty password in the URI", "mongodb://repl:@h1:27017,h2:27017/?authSource=admin", true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -131,16 +131,16 @@ func TestClientOptionsPrompt(t *testing.T) {
 			opts, warn, err := clientOptions(srcSide(c.uri, c.fromFlag), p)
 
 			require.NoError(t, err)
-			assert.False(t, warn, "пароль из терминала — без WARN")
-			require.Len(t, p.prompts, 1, "один запрос пароля")
-			assert.Contains(t, p.prompts[0], "repl@h1:27017", "приглашение называет пользователя и хост")
-			assert.Contains(t, p.prompts[0], "источник", "приглашение называет сторону")
-			assert.NotContains(t, p.prompts[0], "t3rm-pass", "пароля нет в приглашении")
-			require.NotNil(t, opts.Auth, "учётные данные из URI")
-			assert.Equal(t, "repl", opts.Auth.Username, "пользователь")
-			assert.Equal(t, "t3rm-pass", opts.Auth.Password, "пароль из терминала")
-			assert.True(t, opts.Auth.PasswordSet, "пароль задан")
-			assert.Equal(t, "admin", opts.Auth.AuthSource, "authSource из URI")
+			assert.False(t, warn, "password from the terminal: no WARN")
+			require.Len(t, p.prompts, 1, "one password prompt")
+			assert.Contains(t, p.prompts[0], "repl@h1:27017", "prompt names the user and the host")
+			assert.Contains(t, p.prompts[0], "source", "prompt names the side")
+			assert.NotContains(t, p.prompts[0], "t3rm-pass", "no password in the prompt")
+			require.NotNil(t, opts.Auth, "credentials from the URI")
+			assert.Equal(t, "repl", opts.Auth.Username, "user name")
+			assert.Equal(t, "t3rm-pass", opts.Auth.Password, "password from the terminal")
+			assert.True(t, opts.Auth.PasswordSet, "password is set")
+			assert.Equal(t, "admin", opts.Auth.AuthSource, "authSource from the URI")
 		})
 	}
 }
@@ -153,20 +153,20 @@ func TestClientOptionsPromptErrors(t *testing.T) {
 		p    *fakePrompter
 		want []string
 	}{
-		{"нет терминала, источник", srcSide(uri, false), &fakePrompter{}, []string{"нет терминала", "repl@h1:27017", "источник", "SRC_URI"}},
-		{"нет терминала, цель", side{name: "цель", uri: uri, envName: "DST_URI"}, &fakePrompter{}, []string{"нет терминала", "цель", "DST_URI"}},
-		{"пустой ввод", srcSide(uri, false), &fakePrompter{terminal: true, answers: []string{""}}, []string{"пустой пароль", "repl@h1:27017"}},
-		{"Ctrl+D", srcSide(uri, false), &fakePrompter{terminal: true, err: io.EOF}, []string{"ввод пароля прерван"}},
-		{"ошибка чтения", srcSide(uri, false), &fakePrompter{terminal: true, err: errors.New("ioctl failed")}, []string{"чтение пароля", "ioctl failed"}},
+		{"no terminal, source", srcSide(uri, false), &fakePrompter{}, []string{"no terminal", "repl@h1:27017", "source", "SRC_URI"}},
+		{"no terminal, target", side{name: "target", uri: uri, envName: "DST_URI"}, &fakePrompter{}, []string{"no terminal", "target", "DST_URI"}},
+		{"empty input", srcSide(uri, false), &fakePrompter{terminal: true, answers: []string{""}}, []string{"empty password", "repl@h1:27017"}},
+		{"Ctrl+D", srcSide(uri, false), &fakePrompter{terminal: true, err: io.EOF}, []string{"password input interrupted"}},
+		{"read error", srcSide(uri, false), &fakePrompter{terminal: true, err: errors.New("ioctl failed")}, []string{"read password", "ioctl failed"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			opts, _, err := clientOptions(c.s, c.p)
 
 			require.Error(t, err)
-			assert.Nil(t, opts, "без опций при ошибке")
+			assert.Nil(t, opts, "no options on error")
 			for _, w := range c.want {
-				assert.Contains(t, err.Error(), w, "подсказка оператору")
+				assert.Contains(t, err.Error(), w, "operator hint")
 			}
 		})
 	}
@@ -179,26 +179,26 @@ func TestClientOptionsURIErrors(t *testing.T) {
 		want    []string
 		notWant []string
 	}{
-		{"SCRAM без пароля", "mongodb://repl@h1/?authMechanism=SCRAM-SHA-256",
-			[]string{"источник", "некорректный URI", "password required", "уберите authMechanism"}, nil},
-		{"PLAIN без пароля", "mongodb://repl@h1/?authSource=%24external&authMechanism=PLAIN",
-			[]string{"источник", "некорректный URI", "SRC_URI"}, []string{"уберите authMechanism"}},
-		{"неизвестный механизм", "mongodb://repl@h1/?authMechanism=BOGUS",
-			[]string{"источник", "некорректный URI", "BOGUS"}, []string{"уберите authMechanism", "SRC_URI"}},
-		{"кривой URI без пароля", "mongodb://h1/?replicaSet=rs8&connectTimeoutMS=abc",
-			[]string{"источник", "некорректный URI", "connectTimeoutMS"}, []string{"authMechanism"}},
-		{"кривой URI с паролем", "mongodb://repl:p%zzSecret@h1/",
-			[]string{"источник", "некорректный URI", "mongodb://repl:xxxxx@h1/"}, []string{"zz", "Secret", "escape"}},
-		{"@ и / в пароле, маскируется только начало", "mongodb://repl:prefix@x/Secret@h1/?connectTimeoutMS=bad",
-			[]string{"источник", "некорректный URI", "не выводится"}, []string{"Secret", "prefix", "connectTimeoutMS"}},
-		{"пароль ключа TLS в query", "mongodb://h1/?tlsCertificateKeyFilePassword=Secret&connectTimeoutMS=bad",
-			[]string{"источник", "некорректный URI", "tlsCertificateKeyFilePassword=xxxxx&connectTimeoutMS=bad"}, []string{"Secret"}},
-		{"? в пароле ключа TLS", "mongodb://h1/?tlsCertificateKeyFilePassword=alpha?Secret&connectTimeoutMS=bad",
-			[]string{"источник", "некорректный URI", "tlsCertificateKeyFilePassword=xxxxx&connectTimeoutMS=bad"}, []string{"alpha", "Secret"}},
-		{"кривой escape в пароле ключа TLS", "mongodb://h1/?tlsCertificateKeyFilePassword=p%zzSecret",
-			[]string{"источник", "некорректный URI", "tlsCertificateKeyFilePassword=xxxxx"}, []string{"zz", "Secret", "escape"}},
-		{"токен AWS в query", "mongodb://h1/?authMechanism=MONGODB-AWS&authMechanismProperties=AWS_SESSION_TOKEN:Secret&connectTimeoutMS=bad",
-			[]string{"источник", "некорректный URI", "authMechanismProperties=xxxxx"}, []string{"Secret"}},
+		{"SCRAM without a password", "mongodb://repl@h1/?authMechanism=SCRAM-SHA-256",
+			[]string{"source", "invalid URI", "password required", "remove authMechanism"}, nil},
+		{"PLAIN without a password", "mongodb://repl@h1/?authSource=%24external&authMechanism=PLAIN",
+			[]string{"source", "invalid URI", "SRC_URI"}, []string{"remove authMechanism"}},
+		{"unknown mechanism", "mongodb://repl@h1/?authMechanism=BOGUS",
+			[]string{"source", "invalid URI", "BOGUS"}, []string{"remove authMechanism", "SRC_URI"}},
+		{"malformed URI without a password", "mongodb://h1/?replicaSet=rs8&connectTimeoutMS=abc",
+			[]string{"source", "invalid URI", "connectTimeoutMS"}, []string{"authMechanism"}},
+		{"malformed URI with a password", "mongodb://repl:p%zzSecret@h1/",
+			[]string{"source", "invalid URI", "mongodb://repl:xxxxx@h1/"}, []string{"zz", "Secret", "escape"}},
+		{"@ and / in the password, only its beginning is masked", "mongodb://repl:prefix@x/Secret@h1/?connectTimeoutMS=bad",
+			[]string{"source", "invalid URI", "hidden: it may contain a password"}, []string{"Secret", "prefix", "connectTimeoutMS"}},
+		{"TLS key password in the query", "mongodb://h1/?tlsCertificateKeyFilePassword=Secret&connectTimeoutMS=bad",
+			[]string{"source", "invalid URI", "tlsCertificateKeyFilePassword=xxxxx&connectTimeoutMS=bad"}, []string{"Secret"}},
+		{"? in the TLS key password", "mongodb://h1/?tlsCertificateKeyFilePassword=alpha?Secret&connectTimeoutMS=bad",
+			[]string{"source", "invalid URI", "tlsCertificateKeyFilePassword=xxxxx&connectTimeoutMS=bad"}, []string{"alpha", "Secret"}},
+		{"malformed escape in the TLS key password", "mongodb://h1/?tlsCertificateKeyFilePassword=p%zzSecret",
+			[]string{"source", "invalid URI", "tlsCertificateKeyFilePassword=xxxxx"}, []string{"zz", "Secret", "escape"}},
+		{"AWS token in the query", "mongodb://h1/?authMechanism=MONGODB-AWS&authMechanismProperties=AWS_SESSION_TOKEN:Secret&connectTimeoutMS=bad",
+			[]string{"source", "invalid URI", "authMechanismProperties=xxxxx"}, []string{"Secret"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -207,19 +207,20 @@ func TestClientOptionsURIErrors(t *testing.T) {
 			opts, _, err := clientOptions(srcSide(c.uri, true), p)
 
 			require.Error(t, err)
-			assert.Nil(t, opts, "без опций при ошибке")
-			assert.Empty(t, p.prompts, "до запроса пароля")
+			assert.Nil(t, opts, "no options on error")
+			assert.Empty(t, p.prompts, "before the password prompt")
 			for _, w := range c.want {
-				assert.Contains(t, err.Error(), w, "подсказка оператору")
+				assert.Contains(t, err.Error(), w, "operator hint")
 			}
 			for _, w := range c.notWant {
-				assert.NotContains(t, err.Error(), w, "лишнее в тексте ошибки")
+				assert.NotContains(t, err.Error(), w, "unwanted text in the error")
 			}
 		})
 	}
 }
 
-// TestURIErrorDNS: ошибка DNS выводится с причиной и даже при пароле в URI, сам пароль — нет.
+// TestURIErrorDNS: a DNS error is printed with its cause, even with a password in the URI, but the
+// password itself is not.
 func TestURIErrorDNS(t *testing.T) {
 	dnsErr := &net.DNSError{Err: "no such host", Name: "_mongodb._tcp.cluster.example.com", IsNotFound: true}
 	wrapped := fmt.Errorf("error parsing uri: see https://pkg.go.dev/x: %w", dnsErr)
@@ -229,28 +230,28 @@ func TestURIErrorDNS(t *testing.T) {
 		want    []string
 		notWant []string
 	}{
-		{"пароль маскируется", "mongodb+srv://repl:Secret@cluster.example.com/?authSource=admin",
-			[]string{"источник", "mongodb+srv://repl:xxxxx@cluster.example.com/", "no such host", "_mongodb._tcp.cluster.example.com"},
+		{"password is masked", "mongodb+srv://repl:Secret@cluster.example.com/?authSource=admin",
+			[]string{"source", "mongodb+srv://repl:xxxxx@cluster.example.com/", "no such host", "_mongodb._tcp.cluster.example.com"},
 			[]string{"Secret"}},
-		{"@ и / в пароле, URI не выводится", "mongodb+srv://repl:pre@x/Secret@cluster.example.com/",
+		{"@ and / in the password, URI is not shown", "mongodb+srv://repl:pre@x/Secret@cluster.example.com/",
 			[]string{"no such host"}, []string{"Secret", "pre"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			err := uriError(srcSide(c.uri, false), wrapped)
 
-			require.ErrorIs(t, err, dnsErr, "ошибка DNS сохраняется")
+			require.ErrorIs(t, err, dnsErr, "DNS error is kept")
 			for _, w := range c.want {
-				assert.Contains(t, err.Error(), w, "подсказка оператору")
+				assert.Contains(t, err.Error(), w, "operator hint")
 			}
 			for _, w := range c.notWant {
-				assert.NotContains(t, err.Error(), w, "пароля нет в тексте ошибки")
+				assert.NotContains(t, err.Error(), w, "no password in the error text")
 			}
 		})
 	}
 }
 
-// TestClientOptionsNoPasswordLeak: пароль не встречается ни в приглашении, ни в ошибках.
+// TestClientOptionsNoPasswordLeak: the password is found neither in the prompt nor in the errors.
 func TestClientOptionsNoPasswordLeak(t *testing.T) {
 	const pwd = "Leak3dP4ss"
 	cases := []struct {
@@ -258,8 +259,8 @@ func TestClientOptionsNoPasswordLeak(t *testing.T) {
 		uri  string
 		p    *fakePrompter
 	}{
-		{"из терминала", "mongodb://repl@h1/", &fakePrompter{terminal: true, answers: []string{pwd}}},
-		{"из URI", "mongodb://repl:" + pwd + "@h1/", &fakePrompter{terminal: true}},
+		{"from the terminal", "mongodb://repl@h1/", &fakePrompter{terminal: true, answers: []string{pwd}}},
+		{"from the URI", "mongodb://repl:" + pwd + "@h1/", &fakePrompter{terminal: true}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -271,7 +272,8 @@ func TestClientOptionsNoPasswordLeak(t *testing.T) {
 	}
 }
 
-// TestClientOptionsNoPasswordLeakErrors: пароль не встречается ни в приглашении, ни в тексте ошибки.
+// TestClientOptionsNoPasswordLeakErrors: the password is found neither in the prompt nor in the
+// error text.
 func TestClientOptionsNoPasswordLeakErrors(t *testing.T) {
 	const pwd = "Leak3dP4ss"
 	cases := []struct {
@@ -279,39 +281,40 @@ func TestClientOptionsNoPasswordLeakErrors(t *testing.T) {
 		uri  string
 		p    *fakePrompter
 	}{
-		{"кривой URI с паролем", "mongodb://repl:" + pwd + "%zz@h1/", &fakePrompter{terminal: true}},
-		{"неэкранированный / в пароле", "mongodb://repl:" + pwd + "/x@h1/", &fakePrompter{terminal: true}},
-		{"без ://", "mongodb:repl:" + pwd + "@h1/", &fakePrompter{terminal: true}},
-		{":// после пароля", "mongodb:repl:" + pwd + "@h1://bad", &fakePrompter{terminal: true}},
-		{":// после пароля и userinfo за ним", "mongodb:repl:" + pwd + "@h1://u:p@h2/", &fakePrompter{terminal: true}},
-		{"пароль в URI и неверный механизм", "mongodb://repl:" + pwd + "@h1/?authMechanism=BOGUS", &fakePrompter{terminal: true}},
-		{"ошибка чтения", "mongodb://repl@h1/", &fakePrompter{terminal: true, err: errors.New("read")}},
+		{"malformed URI with a password", "mongodb://repl:" + pwd + "%zz@h1/", &fakePrompter{terminal: true}},
+		{"unescaped / in the password", "mongodb://repl:" + pwd + "/x@h1/", &fakePrompter{terminal: true}},
+		{"without ://", "mongodb:repl:" + pwd + "@h1/", &fakePrompter{terminal: true}},
+		{":// after the password", "mongodb:repl:" + pwd + "@h1://bad", &fakePrompter{terminal: true}},
+		{":// after the password and userinfo after it", "mongodb:repl:" + pwd + "@h1://u:p@h2/", &fakePrompter{terminal: true}},
+		{"password in the URI and a wrong mechanism", "mongodb://repl:" + pwd + "@h1/?authMechanism=BOGUS", &fakePrompter{terminal: true}},
+		{"read error", "mongodb://repl@h1/", &fakePrompter{terminal: true, err: errors.New("read")}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			_, _, err := clientOptions(srcSide(c.uri, true), c.p)
 
 			require.Error(t, err)
-			assert.NotContains(t, err.Error(), pwd, "пароля нет в тексте ошибки")
-			assert.NotContains(t, err.Error(), pwd[:4], "и части пароля")
+			assert.NotContains(t, err.Error(), pwd, "no password in the error text")
+			assert.NotContains(t, err.Error(), pwd[:4], "nor a part of the password")
 			assertNoPassword(t, c.p.prompts, pwd)
 		})
 	}
 }
 
-// assertNoPassword проверяет, что пароля нет ни в одном приглашении.
+// assertNoPassword checks that no prompt contains the password.
 func assertNoPassword(t *testing.T, prompts []string, pwd string) {
 	t.Helper()
 	for _, pr := range prompts {
-		assert.NotContains(t, pr, pwd, "пароля нет в приглашении")
+		assert.NotContains(t, pr, pwd, "no password in the prompt")
 	}
 }
 
 func dstSide(uri string, fromFlag bool) side {
-	return side{name: "цель", uri: uri, envName: "DST_URI", fromFlag: fromFlag}
+	return side{name: "target", uri: uri, envName: "DST_URI", fromFlag: fromFlag}
 }
 
-// warnRecorder записывает вызовы onWarn вместе с числом запросов пароля на момент вызова.
+// warnRecorder records the onWarn calls together with the number of password prompts at the moment
+// of the call.
 type warnRecorder struct {
 	p     *fakePrompter
 	sides []string
@@ -324,7 +327,7 @@ func (w *warnRecorder) onWarn(name string) {
 }
 
 func TestPrepareClientsBothPrompted(t *testing.T) {
-	// одинаковый пользователь на обеих сторонах — всё равно два запроса
+	// the same user on both sides, still two prompts
 	p := &fakePrompter{terminal: true, answers: []string{"src-pass", "dst-pass"}}
 	w := &warnRecorder{p: p}
 
@@ -333,18 +336,18 @@ func TestPrepareClientsBothPrompted(t *testing.T) {
 		dstSide("mongodb://repl@d1:27017/?authSource=admin", false), p, w.onWarn)
 
 	require.NoError(t, err)
-	require.Len(t, p.prompts, 2, "запрос пароля на каждую сторону")
-	assert.Contains(t, p.prompts[0], "repl@s1:27017", "первый запрос — хост источника")
-	assert.Contains(t, p.prompts[0], "источник", "первый запрос — источник")
-	assert.Contains(t, p.prompts[1], "repl@d1:27017", "второй запрос — хост цели")
-	assert.Contains(t, p.prompts[1], "цель", "второй запрос — цель")
-	assert.Equal(t, "src-pass", srcOpts.Auth.Password, "пароль источника")
-	assert.Equal(t, "dst-pass", dstOpts.Auth.Password, "пароль цели")
-	assert.Empty(t, w.sides, "пароли из терминала — без WARN")
+	require.Len(t, p.prompts, 2, "a password prompt for each side")
+	assert.Contains(t, p.prompts[0], "repl@s1:27017", "first prompt: source host")
+	assert.Contains(t, p.prompts[0], "source", "first prompt: source")
+	assert.Contains(t, p.prompts[1], "repl@d1:27017", "second prompt: target host")
+	assert.Contains(t, p.prompts[1], "target", "second prompt: target")
+	assert.Equal(t, "src-pass", srcOpts.Auth.Password, "source password")
+	assert.Equal(t, "dst-pass", dstOpts.Auth.Password, "target password")
+	assert.Empty(t, w.sides, "passwords from the terminal: no WARN")
 }
 
 func TestPrepareClientsMixed(t *testing.T) {
-	// источник — пароль в URI из окружения, цель — из терминала
+	// source: the password in the URI from the environment; target: from the terminal
 	p := &fakePrompter{terminal: true, answers: []string{"dst-pass"}}
 	w := &warnRecorder{p: p}
 
@@ -353,11 +356,11 @@ func TestPrepareClientsMixed(t *testing.T) {
 		dstSide("mongodb://repl@d1/", false), p, w.onWarn)
 
 	require.NoError(t, err)
-	require.Len(t, p.prompts, 1, "запрос пароля только для цели")
-	assert.Contains(t, p.prompts[0], "цель", "запрос — цель")
-	assert.Equal(t, "src-pass", srcOpts.Auth.Password, "пароль источника из URI")
-	assert.Equal(t, "dst-pass", dstOpts.Auth.Password, "пароль цели из терминала")
-	assert.Empty(t, w.sides, "пароль из окружения — без WARN")
+	require.Len(t, p.prompts, 1, "password prompt for the target only")
+	assert.Contains(t, p.prompts[0], "target", "prompt: target")
+	assert.Equal(t, "src-pass", srcOpts.Auth.Password, "source password from the URI")
+	assert.Equal(t, "dst-pass", dstOpts.Auth.Password, "target password from the terminal")
+	assert.Empty(t, w.sides, "password from the environment: no WARN")
 }
 
 func TestPrepareClientsWarnBeforeDstPrompt(t *testing.T) {
@@ -369,9 +372,9 @@ func TestPrepareClientsWarnBeforeDstPrompt(t *testing.T) {
 		dstSide("mongodb://repl@d1/", false), p, w.onWarn)
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"источник"}, w.sides, "WARN только для источника")
-	assert.Equal(t, []int{0}, w.at, "WARN источника — до запроса пароля цели")
-	assert.Equal(t, "dst-pass", dstOpts.Auth.Password, "пароль цели из терминала")
+	assert.Equal(t, []string{"source"}, w.sides, "WARN for the source only")
+	assert.Equal(t, []int{0}, w.at, "WARN for the source comes before the target password prompt")
+	assert.Equal(t, "dst-pass", dstOpts.Auth.Password, "target password from the terminal")
 }
 
 func TestPrepareClientsWarnBothSides(t *testing.T) {
@@ -383,12 +386,12 @@ func TestPrepareClientsWarnBothSides(t *testing.T) {
 		dstSide("mongodb://repl:b@d1/", true), p, w.onWarn)
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"источник", "цель"}, w.sides, "WARN для обеих сторон")
-	assert.Empty(t, p.prompts, "пароли из URI — без запроса")
+	assert.Equal(t, []string{"source", "target"}, w.sides, "WARN for both sides")
+	assert.Empty(t, p.prompts, "passwords from the URI: no prompt")
 }
 
 func TestPrepareClientsErrors(t *testing.T) {
-	t.Run("ошибка источника — цель не запрашивается", func(t *testing.T) {
+	t.Run("source error: no prompt for the target", func(t *testing.T) {
 		p := &fakePrompter{terminal: true, answers: []string{""}}
 		w := &warnRecorder{p: p}
 
@@ -397,13 +400,13 @@ func TestPrepareClientsErrors(t *testing.T) {
 			dstSide("mongodb://repl@d1/", false), p, w.onWarn)
 
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "источник", "ошибка называет сторону")
-		assert.Nil(t, srcOpts, "без опций источника")
-		assert.Nil(t, dstOpts, "без опций цели")
-		require.Len(t, p.prompts, 1, "один запрос пароля")
-		assert.Contains(t, p.prompts[0], "источник", "запрос — источник")
+		assert.Contains(t, err.Error(), "source", "error names the side")
+		assert.Nil(t, srcOpts, "no source options")
+		assert.Nil(t, dstOpts, "no target options")
+		require.Len(t, p.prompts, 1, "one password prompt")
+		assert.Contains(t, p.prompts[0], "source", "prompt: source")
 	})
-	t.Run("ошибка URI цели — до запроса пароля источника", func(t *testing.T) {
+	t.Run("target URI error comes before the source password prompt", func(t *testing.T) {
 		p := &fakePrompter{terminal: true, answers: []string{"src-pass"}}
 		w := &warnRecorder{p: p}
 
@@ -412,13 +415,13 @@ func TestPrepareClientsErrors(t *testing.T) {
 			dstSide("mongodb://h1/?connectTimeoutMS=abc", false), p, w.onWarn)
 
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "цель", "ошибка называет сторону")
-		assert.Nil(t, srcOpts, "без опций источника")
-		assert.Nil(t, dstOpts, "без опций цели")
-		assert.Empty(t, p.prompts, "пароль не запрашивался")
-		assert.Empty(t, w.sides, "WARN не выводился")
+		assert.Contains(t, err.Error(), "target", "error names the side")
+		assert.Nil(t, srcOpts, "no source options")
+		assert.Nil(t, dstOpts, "no target options")
+		assert.Empty(t, p.prompts, "the program did not ask for a password")
+		assert.Empty(t, w.sides, "no WARN")
 	})
-	t.Run("ошибка пароля цели", func(t *testing.T) {
+	t.Run("target password error", func(t *testing.T) {
 		p := &fakePrompter{terminal: true, answers: []string{"src-pass", ""}}
 		w := &warnRecorder{p: p}
 
@@ -427,10 +430,10 @@ func TestPrepareClientsErrors(t *testing.T) {
 			dstSide("mongodb://repl@d1/", false), p, w.onWarn)
 
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "цель", "ошибка называет сторону")
-		assert.Nil(t, srcOpts, "без опций источника")
-		assert.Nil(t, dstOpts, "без опций цели")
-		assert.Len(t, p.prompts, 2, "запрос пароля на каждую сторону")
+		assert.Contains(t, err.Error(), "target", "error names the side")
+		assert.Nil(t, srcOpts, "no source options")
+		assert.Nil(t, dstOpts, "no target options")
+		assert.Len(t, p.prompts, 2, "a password prompt for each side")
 	})
 }
 
@@ -440,29 +443,29 @@ func TestMayHavePassword(t *testing.T) {
 		uri  string
 		want bool
 	}{
-		{"/ в пароле", "mongodb://repl:a/b@h1/", true},
-		{"пароль", "mongodb://repl:a@h1/", true},
-		{"только пользователь", "mongodb://repl@h1:27017/", false},
-		{"без пользователя", "mongodb://h1:27017/?replicaSet=rs8", false},
-		{"без :// — проверяется вся строка", "mongodb:repl:a@h1/", true},
-		{":// не в начале — не схема", "mongodb:repl:a@h1://bad", true},
-		{":// в пароле", "mongodb://repl:a://b@h1/", true},
-		{"без :// и без пользователя", "mongodb:h1/", false},
-		{"не URI", "garbage", false},
+		{"/ in the password", "mongodb://repl:a/b@h1/", true},
+		{"password", "mongodb://repl:a@h1/", true},
+		{"user name only", "mongodb://repl@h1:27017/", false},
+		{"without a user name", "mongodb://h1:27017/?replicaSet=rs8", false},
+		{"without ://: the whole string is checked", "mongodb:repl:a@h1/", true},
+		{":// not at the beginning is not a scheme", "mongodb:repl:a@h1://bad", true},
+		{":// in the password", "mongodb://repl:a://b@h1/", true},
+		{"without :// and without a user name", "mongodb:h1/", false},
+		{"not a URI", "garbage", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			assert.Equal(t, c.want, mayHavePassword(c.uri), "в URI может быть пароль")
+			assert.Equal(t, c.want, mayHavePassword(c.uri), "the URI may contain a password")
 		})
 	}
 }
 
 func TestMechanism(t *testing.T) {
 	cases := []struct{ name, uri, want string }{
-		{"нижний регистр значения", "mongodb://u@h/?authMechanism=scram-sha-256&authSource=admin", "SCRAM-SHA-256"},
-		{"верхний регистр ключа", "mongodb://u@h/?authSource=$external&AUTHMECHANISM=PLAIN", "PLAIN"},
-		{"только authMechanismProperties", "mongodb://u@h/?authMechanismProperties=SERVICE_NAME:x", ""},
-		{"не задан", "mongodb://u@h/", ""},
+		{"value in lower case", "mongodb://u@h/?authMechanism=scram-sha-256&authSource=admin", "SCRAM-SHA-256"},
+		{"key in upper case", "mongodb://u@h/?authSource=$external&AUTHMECHANISM=PLAIN", "PLAIN"},
+		{"authMechanismProperties only", "mongodb://u@h/?authMechanismProperties=SERVICE_NAME:x", ""},
+		{"not set", "mongodb://u@h/", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -11,13 +11,13 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// Тесты известных ограничений: тело воспроизводит потерю данных, поэтому они
-// пропускаются. Без t.Skip оба должны падать, пока ограничение не устранено.
-const limitationSkip = "известное ограничение, см. README#ограничения"
+// Tests of known limitations: the body reproduces a data loss, so they are skipped. Without t.Skip
+// both must fail until the limitation is removed.
+const limitationSkip = "known limitation, see README#limitations"
 
-// (a) updateLookup после rename: к моменту чтения update из a коллекции a
-// уже нет, fullDocument пустой, событие пропускается, на цели в b остаётся
-// старая версия документа.
+// (a) updateLookup after a rename: by the time the update from a is read, the collection a no
+// longer exists, fullDocument is empty, the event is skipped, and b on the target keeps the old
+// version of the document.
 func TestLimitationUpdateLookupAfterRename(t *testing.T) {
 	t.Skip(limitationSkip)
 	db := prepare(t)
@@ -27,7 +27,7 @@ func TestLimitationUpdateLookupAfterRename(t *testing.T) {
 	defer cancel()
 	a := srcClient.Database(db).Collection("a")
 
-	// всё до запуска репликатора: поток читается уже после rename
+	// everything before the replicator starts: the stream is read already after the rename
 	_, err := a.InsertOne(ctx, bson.D{{Key: "_id", Value: "x"}, {Key: "v", Value: int32(1)}})
 	require.NoError(t, err)
 	_, err = a.UpdateOne(ctx, bson.M{"_id": "x"}, bson.D{{Key: "$set", Value: bson.D{{Key: "v", Value: int32(2)}}}})
@@ -38,12 +38,12 @@ func TestLimitationUpdateLookupAfterRename(t *testing.T) {
 	rn.waitQuiet()
 	ok, diff := same(db)
 
-	assert.True(t, ok, "на цели в b старая версия x: %s", diff)
+	assert.True(t, ok, "b on the target has the old version of x: %s", diff)
 }
 
-// (b) rename в окне start-ts → конец дампа: дамп уже содержит b целиком, а
-// повтор потока создаёт на цели a только из событий окна и переименовывает её
-// в b с dropTarget — документы b, не тронутые в окне, уничтожаются.
+// (b) a rename in the window start-ts → end of the dump: the dump already contains the whole b, while the
+// repeat of the stream creates a on the target only from the events of the window and renames it to b with
+// dropTarget: the documents of b that were not touched in the window are destroyed.
 func TestLimitationRenameInCatchUpWindow(t *testing.T) {
 	t.Skip(limitationSkip)
 	db := prepare(t)
@@ -53,7 +53,7 @@ func TestLimitationRenameInCatchUpWindow(t *testing.T) {
 	src := srcClient.Database(db)
 	a := src.Collection("a")
 
-	// данные до окна: в потоке их нет, на цель они попадают только дампом
+	// data before the window: it is not in the stream, it gets to the target only with the dump
 	for i := range 3 {
 		_, err := a.InsertOne(ctx, bson.D{{Key: "_id", Value: int32(i)}, {Key: "gen", Value: "pre"}})
 		require.NoError(t, err)
@@ -61,12 +61,12 @@ func TestLimitationRenameInCatchUpWindow(t *testing.T) {
 	lastSrcSec = srcOpTime(t).T
 	startTS := srcNow(t)
 
-	// окно: DML в a и rename a → b
+	// window: DML in a and rename a → b
 	_, err := a.InsertOne(ctx, bson.D{{Key: "_id", Value: int32(10)}, {Key: "gen", Value: "window"}})
 	require.NoError(t, err)
 	renameColl(ctx, t, db, "a", "b")
 
-	// «дамп» после окна: копия коллекций источника на цель
+	// "dump" after the window: a copy of the source collections to the target
 	colls, err := src.ListCollectionNames(ctx, bson.D{})
 	require.NoError(t, err)
 	for _, coll := range colls {
@@ -78,11 +78,11 @@ func TestLimitationRenameInCatchUpWindow(t *testing.T) {
 		require.NoError(t, err)
 	}
 	ok, diff := same(db)
-	require.True(t, ok, "дамп: %s", diff)
+	require.True(t, ok, "dump: %s", diff)
 
 	rn := start(t, Config{StartTS: startTS, BatchSize: 1000, DB: db})
 	rn.waitQuiet()
 	ok, diff = same(db)
 
-	assert.True(t, ok, "документы 0..2 в b уничтожены повтором rename: %s", diff)
+	assert.True(t, ok, "documents 0..2 in b destroyed by the replayed rename: %s", diff)
 }

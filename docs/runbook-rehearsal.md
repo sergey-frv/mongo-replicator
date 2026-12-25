@@ -1,215 +1,221 @@
-# Runbook: репетиция перелива
+# Runbook: migration rehearsal
 
-Репликатор на машине будущей переливки читает **боевой** источник с живыми записями и пишет в **пустую** mongo 4.4 в Docker — стенд `deploy/rehearsal/` со схемой источника. Дампа нет: репетиция проверяет сам репликатор. Готовность — два критерия: **данные совпадают** (`mongo-replicator verify`) и **процесс устойчив** (сценарии F1–F7).
+The replicator runs on the machine of the future migration, reads the **production** source with live writes, and writes to an **empty** mongo 4.4 in Docker: the stand `deploy/rehearsal/` with the schema of the source. There is no dump: the rehearsal tests the replicator itself. Readiness has two criteria: **the data matches** (`mongo-replicator verify`) and **the process is stable** (scenarios F1–F7).
 
-Ниже `$DB` — база источника, `$DST_DB` — база цели (может совпадать с `$DB`), команды — из корня репозитория.
+Below, `$DB` is the source database and `$DST_DB` is the target database (it can be the same as `$DB`). Run the commands from the root of the repository.
 
-## 1. Предпроверка
+## 1. Preflight
 
-- Пройти README «Проверка перед запуском» под пользователем репликатора на источнике: поток по базе открывается (`showExpandedEvents`). Пробу `START_TS` делают в разделе 3, пробу цели — в разделе 2, под `repl`.
-- На машине:
-  - Docker с compose;
-  - `mongosh` с хоста — пакет `mongodb-mongosh` (Node.js, AVX не нужен, серверы 4.2+): скрипты стенда идут через него, в образе `mongo:4.4` `mongosh` нет;
-  - бинарник: `make build` (нужен Go 1.26) или собрать на машине разработки `CGO_ENABLED=0 make build` (статический, без зависимости от glibc машины) и скопировать `bin/mongo-replicator`;
-  - `tmux`, `jq` — для журнала.
-- Цель репетиции — `mongo:4.4`: на машине переливки mongo 5.0+ не запускается. Исходим из того, что возможности 8.0, которых нет в 4.4 (clustered, time-series, `changeStreamPreAndPostImages` и т. п.), не используются ни источником, ни репликатором, ни `verify`. Если `copy-schema.js` или `verify --schema-only` упрутся в такую возможность — это вывод репетиции, в журнал.
-- Свободное место на томе Docker: цель получает только документы, изменённые за репетицию. Оценка — после первых минут догона (раздел 3): `rate` из лога `прогресс` (операций/с) × средний размер документа (`db.getSiblingDB("<база источника>").stats().avgObjSize` на источнике) × длительность репетиции в секундах, с запасом в 2 раза. Не хватает — остановить репликатор (Ctrl+C) до заполнения диска.
+- Go through README "Checks before the first run" as the user of the replicator on the source: check 1, the stream on the database opens (`showExpandedEvents`), with your `$DB` in place of `shop`. Check 2 (`START_TS`) is done in section 3, check 3 (writing to the target) in section 2, as `repl`.
+- On the machine:
+  - Docker with compose;
+  - `mongosh` on the host: the package `mongodb-mongosh` (Node.js, AVX is not needed, servers 4.2+). The scripts of the stand run through it, the image `mongo:4.4` has no `mongosh`;
+  - the binary: `make build` (needs Go 1.26), or build it on a development machine with `CGO_ENABLED=0 make build` (static, does not depend on the glibc of the machine) and copy `bin/mongo-replicator`;
+  - `tmux`, and `jq` for the journal.
+- The rehearsal target is `mongo:4.4`: mongo 5.0+ does not start on the migration machine. We assume that the features of 8.0 that 4.4 does not have (clustered, time series, `changeStreamPreAndPostImages` and so on) are used neither by the source, nor by the replicator, nor by `verify`. If `copy-schema.js` or `verify --schema-only` runs into such a feature, that is a finding of the rehearsal: write it in the journal.
+- Free space on the Docker volume: the target gets only the documents changed during the rehearsal. Estimate it after the first minutes of catch-up (section 3): `rate` from the log message `progress` (operations/s) × average document size (`db.getSiblingDB(process.env.DB).stats().avgObjSize` on the source) × duration of the rehearsal in seconds, with a margin of 2 times. If there is not enough space, stop the replicator (Ctrl+C) before the disk is full.
 
-## 2. Стенд
+## 2. Stand
 
-Каталог репетиции и общие переменные — один файл на все окна:
+The rehearsal directory and the common variables, one file for all windows:
 
 ```sh
 mkdir -p ~/rehearsal
 cat > ~/rehearsal/env <<'EOF'
 R=$HOME/rehearsal
-SRC_URI='mongodb://<пользователь>@<хост1>:27017,<хост2>:27017/?replicaSet=<rs>&authSource=admin'
+SRC_URI='mongodb://<user>@<host1>:27017,<host2>:27017/?replicaSet=<rs>&authSource=admin'
 DST_URI='mongodb://repl@127.0.0.1:27117/?directConnection=true'
-DB=<база источника>
-DST_DB=<база цели>
+DB='<source database>'
+DST_DB='<target database>'
 STATE_DIR=$HOME/rehearsal/state
 EOF
-set -a; . ~/rehearsal/env; set +a     # в каждом новом окне tmux
+set -a; . ~/rehearsal/env; set +a     # in every new tmux window
 ```
 
-URI — в одинарных кавычках, без паролей: пароли спросит терминал (README «Пароли»). У цели **везде** `directConnection=true` — у репликатора, `verify` и `mongosh`: без него драйвер пойдёт на `localhost:27017` из конфигурации replica set стенда, а там может быть другая mongod.
+Keep the single quotes: inside double quotes the shell would run or replace parts of a value. If a database name has a `'`, write it as `'\''`. The URIs are without passwords: the terminal will ask for the passwords (README "Passwords"). The target has `directConnection=true` **everywhere**: in the replicator, `verify` and `mongosh`. Without it the driver goes to `localhost:27017` from the replica set configuration of the stand, and another mongod may be running there.
 
-1. Пароль root стенда и запуск:
+1. The root password of the stand, and the start:
 
    ```sh
-   cp deploy/rehearsal/.env.example deploy/rehearsal/.env   # задать MONGO_INITDB_ROOT_PASSWORD
+   install -m 600 deploy/rehearsal/.env.example deploy/rehearsal/.env   # set MONGO_INITDB_ROOT_PASSWORD
    docker compose -f deploy/rehearsal/docker-compose.yml up -d --wait
    ```
 
-   `--wait` возвращается, когда healthcheck видит primary (первый старт — до минуты: keyfile, root, `rs.initiate`).
+   `--wait` returns when the healthcheck sees a primary (the first start takes up to a minute: keyfile, root, `rs.initiate`).
 
-2. Пользователь `repl` с `readWrite` только на `$DST_DB` — так репетиция подтверждает, что этих прав хватает. `mongosh` спросит пароль root, скрипт — пароль `repl`:
+2. The user `repl` with `readWrite` only on `$DST_DB`: this way the rehearsal confirms that these permissions are enough. `mongosh` asks for the root password, the script for the password of `repl`:
 
    ```sh
    mongosh "mongodb://root@127.0.0.1:27117/admin?directConnection=true" deploy/rehearsal/create-user.js
    ```
 
-   Повторный запуск — ошибка «пользователь уже есть» с командой пересоздания.
+   A repeated run is the error `user repl already exists` with the command to recreate the user.
 
-3. Проба записи на цель под `repl` — README «Проверка перед запуском», блок «Цель» (`mongosh "$DST_URI"`).
+3. The test write to the target as `repl`: README "Checks before the first run", check 3 (`mongosh "$DST_URI"`), with your `$DST_DB` in place of `shop_new`.
 
-4. Схема источника — коллекции с опциями, индексы, views; данные не читаются. Цель должна быть пустой, иначе скрипт ничего не делает:
+4. The schema of the source: collections with options, indexes, views; data is not read. The target must be empty, otherwise the script does nothing:
 
    ```sh
    mongosh --nodb --quiet deploy/rehearsal/copy-schema.js
    ```
 
-   Пароли источника и цели скрипт спросит сам. Ошибка создания (опция, которой 4.4 не знает) — остановка с именем коллекции; созданное до неё остаётся — перед повтором удалить базу цели под root (`db.getSiblingDB("<база цели>").dropDatabase()`).
+   The script itself asks for the passwords of the source and the target. A creation error (an option that 4.4 does not know) stops it with the name of the collection. What was created before the error stays: before a retry, drop the target database as root, **on the stand**:
 
-5. Сверка схемы:
+   ```sh
+   mongosh "mongodb://root@127.0.0.1:27117/admin?directConnection=true" --eval 'db.getSiblingDB(process.env.DST_DB).dropDatabase()'
+   ```
+
+5. The schema check:
 
    ```sh
    ./bin/mongo-replicator verify --schema-only
    ```
 
-   Код `0` — схемы совпадают. Код `1` — ERROR `схема: расхождение` (`ns`, `reason`): **любое** расхождение разобрать до старта и записать в журнал. Расхождение, которое сервер 4.4 создаёт иначе, чем источник (поле, которое добавляет сам сервер), — кандидат в список нормализации `internal/verify/schema.go`, а не повод пропустить проверку.
+   Code `0`: the schemas match. Code `1`: ERROR `schema: mismatch` (`ns`, `reason`). Investigate **every** mismatch before the start and write it in the journal. A mismatch that server 4.4 creates differently from the source (a field that the server itself adds) is a candidate for the normalization list in `internal/verify/schema.go`, not a reason to skip the check.
 
-## 3. Запуск
+## 3. Start
 
-1. `START_TS` — час назад, с пробой окна oplog источника:
+1. `START_TS` is an hour ago, with a test of the oplog window of the source:
 
    ```sh
-   START_TS=$(( $(date +%s) - 3600 )); echo "START_TS=$START_TS" >> "$R/env"
-   mongosh "$SRC_URI" --quiet --eval "
-     const cs = db.getSiblingDB('$DB').watch([], {startAtOperationTime: Timestamp({t: $START_TS, i: 0})});
-     cs.tryNext(); cs.close(); print('в окне oplog')"
+   export START_TS=$(( $(date +%s) - 3600 )); echo "START_TS=$START_TS" >> "$R/env"
+   mongosh "$SRC_URI" --quiet --eval '
+     const cs = db.getSiblingDB(process.env.DB).watch([], {startAtOperationTime: Timestamp({t: Number(process.env.START_TS), i: 0})});
+     cs.tryNext(); cs.close(); print("inside the oplog window")'
    ```
 
-   Код 286 `ChangeStreamHistoryLost` — окно короче часа: взять `START_TS` позже (полчаса назад) и записать в журнал длину окна. `START_TS` попадает в `env`: репликатор читает его сам (`START_TS` — env опции `--start-ts`), при найденном чекпойнте он игнорируется.
+   Code 286 `ChangeStreamHistoryLost`: the window is shorter than an hour. Take a later `START_TS` (half an hour ago) and write the length of the window in the journal. `START_TS` gets into `env`: the replicator reads it itself (`START_TS` is the env of the option `--start-ts`); when a checkpoint is found, it is ignored. If the checkpoint is lost, the next start begins from this old time without an error: do not use this target any more, a new rehearsal from scratch is needed (section 8, cleanup).
 
-2. Окна `tmux` (в каждом — `set -a; . ~/rehearsal/env; set +a`), у каждого процесса свой лог:
+2. The `tmux` windows (in each one, `set -a; . ~/rehearsal/env; set +a`); every process has its own log:
 
-   | Окно | Команда |
+   | Window | Command |
    |---|---|
-   | 1 — репликатор | `./bin/mongo-replicator --log-file "$R/repl.log"` |
-   | 2 — сверка | `./bin/mongo-replicator verify --since "$START_TS" --rate 200 --log-file "$R/verify.log"` |
-   | 3 — оператор | журнал, `mongosh`, `docker`, `ps` |
+   | 1: replicator | `./bin/mongo-replicator --log-file "$R/repl.log"` |
+   | 2: verification | `./bin/mongo-replicator verify --since "$START_TS" --rate 200 --log-file "$R/verify.log"` |
+   | 3: operator | journal, `mongosh`, `docker`, `ps` |
 
-   В окне 1 — панель статуса (лаг, скорость, ошибки), в окне 2 — INFO `сверка` раз в 10 с: `checked`, `matched`, `defects`, `unverified`, `queue`, `stream_lag` (поток сверки от времени источника), `ckpt_lag` (чекпойнт от потока сверки) — оба в миллисекундах, с шагом в секунду; `checked` включает повторы горячих ключей, поэтому он может быть больше `matched` и без дефектов. Пока на цели нет чекпойнта, `verify` ждёт его с WARN `чекпойнта на цели ещё нет` раз в минуту — это не ошибка.
+   Window 1 has the status panel (lag, rate, errors). Window 2 has INFO `verification` every 10 s: `checked`, `matched`, `defects`, `unverified`, `queue`, `stream_lag` (the verification stream behind the source time), `ckpt_lag` (the checkpoint behind the verification stream). Both lags are in milliseconds, in steps of a second. `checked` includes the repeated checks of hot keys, so it can be greater than `matched` even without defects. While the target has no checkpoint, `verify` waits for it with WARN `no checkpoint on the target yet` once a minute: this is not an error.
 
-   Если коллекции или views источника создавались после `START_TS`, репликатор при старте повторяет их `create` и пишет WARN `коллекция создана без опций источника, проверьте вручную` / `view не создаётся автоматически`: здесь это ожидаемо — коллекции уже созданы `copy-schema.js` с опциями (повторный `create` терпится), а опции проверила `verify --schema-only`.
+   If collections or views of the source were created after `START_TS`, the replicator repeats their `create` at the start and writes WARN `collection created without the source options, check it manually` / `view is not created automatically`. Here this is expected: the collections have already been created by `copy-schema.js` with their options (a repeated `create` is tolerated), and the options have been checked by `verify --schema-only`.
 
-3. Первые минуты — нагрузка сверки. Ключ проверяется, только когда чекпойнт репликатора прошёл время его события, поэтому пока репликатор догоняет час истории, `queue` растёт — это ожидаемо. После догона (лаг < 10 с) смотреть тренд:
-   - `queue` и `stream_lag` стоят или падают — `--rate` хватает;
-   - растут несколько минут подряд — сверка не успевает за изменениями источника: каждый ключ — два чтения (S1 и S2), `--rate 200` — до ~100 ключей/с. Остановить `verify` (Ctrl+C: позиция записывается) и запустить снова с бо́льшим `--rate`, если источник выдержит, или с `--sample 0.5` (доля ключей по хэшу `_id`; отброшенные события — `sampled_out` в итоге, это не число ключей). При продолжении `--since` не нужен: позиция — в `$STATE_DIR/verify/`.
+3. The first minutes: the load of the verification. A key is checked only when the checkpoint of the replicator has passed the time of its event, so while the replicator is catching up with an hour of history, `queue` grows. This is expected. After catch-up (lag < 10 s) watch the trend:
+   - `queue` and `stream_lag` stand still or fall: `--rate` is enough;
+   - they grow for several minutes in a row: the verification does not keep up with the changes of the source. Every key is two reads (S1 and S2), so `--rate 200` is up to ~100 keys/s. Stop `verify` (Ctrl+C: the position is written, unless there is a WARN `position file not written` or `verification report not written`) and start it again with a higher `--rate`. Do not use `--sample`: later runs do not check the skipped changes either. If the source cannot take the `--rate` that is needed, the verification of the real migration will not finish either: write this finding in the journal. When resuming, `--since` is not needed: the position is in `$STATE_DIR/verify/`.
 
-   Подобранные `--rate`/`--sample` — в журнал. В файле позиции они не хранятся: при каждом продолжении (F6, финальная сверка) задавайте их снова, иначе вернутся `--rate 200 --sample 1`.
+   Write the chosen `--rate` in the journal. The position file does not store it: set it again on every resume (F6, the final verification), otherwise `--rate 200` comes back.
 
-4. Догон: дождаться лага < 10 с и записать время и скорость догона:
+4. Catch-up: wait for lag < 10 s and write down the time and the rate of catch-up:
 
    ```sh
-   jq -r 'select(.m == "прогресс") | [.t, .lag_sec, .rate, .applied] | @tsv' "$R/repl.log" | less
+   jq -r 'select(.m == "progress") | [.t, .lag_sec, .rate, .applied] | @tsv' "$R/repl.log" | less
    ```
 
-   Скорость догона — `applied` за время от старта до первой строки с `lag_sec` < 10, делённое на это время.
+   The catch-up rate is `applied` over the time from the start to the first line with `lag_sec` < 10, divided by this time.
 
-## 4. Сценарии сбоев
+## 4. Failure scenarios
 
-После **каждого** сценария, прежде чем переходить к следующему: лаг < 10 с (панель окна 1), в окне 2 — `defects` не вырос, ERROR `дефект` нет. Итог — строка в журнале.
+After **every** scenario, before you go to the next one: lag < 10 s (the panel in window 1); in window 2 `defects` has not grown and there is no ERROR `defect`. The outcome is a line in the journal.
 
-| | Действие | Ожидание |
+| | Action | Expected |
 |---|---|---|
-| F1 | окно 1: Ctrl+C, затем та же команда | выход с кодом `0`, INFO `остановлен по сигналу…`; новый запуск — `продолжаю с сохранённого resume token`, лаг возвращается < 10 с. Сверка продолжает без вмешательства |
-| F2 | окно 3: `pgrep -af mongo-replicator` → `kill -9 <pid репликатора>` (не `verify`); окно 1: `stty sane` (панель не вернула терминал из raw-режима), сразу та же команда; через ≥ 60 с — ещё раз | первый перезапуск — код `1`, ERROR `другой процесс реплицирует эту базу; если он упал — аренда истечёт через ≤60 с` (`e`: `аренда базы цели занята: …`); через ≥ 60 с — работает с чекпойнта. События после чекпойнта применяются повторно (at-least-once) — дефектов это не даёт. Трафик в файле состояния теряет последние ≤ 10 с |
-| F3 | `docker restart mongo-rehearsal-mongo-target-1` | репликатор не выходит: WARN `ошибка репликации, повтор` / `продление аренды не удалось, повтор`, после подъёма primary продолжает сам (аренда своя). `verify` не выходит: WARN `чекпойнт не прочитан, повторяю` / `пачка сверки не проверена, повторю` |
-| F4 | `docker pause mongo-rehearsal-mongo-target-1`, 90 с, `docker unpause …` | WARN `продление аренды не удалось, повтор` раз в 10 с; через 40 с без продления — WARN `ошибка репликации, повтор` с `аренда не продлевается и скоро истечёт` (запись на цель прекращена до истечения аренды), дальше повторы раз в 5 с. После `unpause` — захват своей истёкшей аренды и продолжение с чекпойнта, без выхода. `verify` — как в F3 |
-| F5 | окно 3: второй репликатор с тем же `env` и своим логом (`--log-file "$R/repl2.log" --progress plain`) | второй — код `1`, ERROR `другой процесс реплицирует эту базу…`, файл состояния не тронут; первый работает без WARN |
-| F6 | окно 2: Ctrl+C, 5 минут, затем `verify` без `--since` (с подобранными `--rate`/`--sample`) | код `0` (дефектов нет), позиция записана; репликатор этого не замечает. Новый запуск — `продолжаю сверку с файла позиции`, поток сверки догоняет (`stream_lag` падает), очередь разбирается |
-| F7 | 1–2 ч ровной работы; раз в 15 мин — `ps -o rss= -p <pid репликатора>` и `ps -o rss= -p <pid verify>` в журнал | лаг всё время < 10 с, RSS без монотонного роста, ERROR в `repl.log` нет (кроме F2/F5), `defects` = 0 |
+| F1 | window 1: Ctrl+C, then the same command | exit with code `0`, INFO `stopped by signal; the next start continues from the checkpoint, if one was saved`; the new start logs `resuming from the checkpoint`, the lag returns to < 10 s. The verification continues without intervention |
+| F2 | window 3: `pgrep -af mongo-replicator`, set `PID` to the pid of the replicator (not `verify`), `kill -9 "${PID:?}"`; window 1: `stty sane` (the panel did not bring the terminal back from raw mode), the same command at once; after ≥ 60 s once more | the first restart: code `1`, ERROR `another process replicates this database; if it no longer runs, its lease expires in ≤60 s` (`e`: `target database lease is held: …`); after ≥ 60 s it works from the checkpoint. The events after the checkpoint are applied again (at-least-once), this gives no defects. The traffic in the state file loses the last ≤ 10 s |
+| F3 | `docker restart mongo-rehearsal-mongo-target-1` | the replicator does not exit: WARN `replication failed, retrying` / `lease renewal failed, retrying`; once there is a primary again, it continues by itself (the lease is its own). `verify` does not exit: WARN `checkpoint not read, retrying` / `verification batch not checked, retrying` |
+| F4 | `docker pause mongo-rehearsal-mongo-target-1`, 90 s, `docker unpause …` | WARN `lease renewal failed, retrying` every 10 s; after 40 s without a renewal, WARN `replication failed, retrying` with `lease is not being renewed and expires soon` (writing to the target stops before the lease expires), then retries every 5 s. After `unpause` it takes its own expired lease and continues from the checkpoint, without an exit. `verify`: as in F3 |
+| F5 | window 3: a second replicator with the same `env` and its own log (`--log-file "$R/repl2.log" --progress plain`) | the second one: code `1`, ERROR `another process replicates this database…`, the state file is not touched; the first one works without WARN |
+| F6 | window 2: Ctrl+C, 5 minutes, then `verify` without `--since` (with the chosen `--rate`) | code `0` (no defects), the position is written; the replicator does not notice it. The new start logs `resuming verification from the position file`, the verification stream catches up (`stream_lag` falls), the queue is worked off |
+| F7 | 1–2 h of steady work; every 15 min `ps -o rss= -p "${PID:?}"` in the journal, with `PID` set to the pid of the replicator, then of `verify` | the lag is < 10 s all the time, RSS does not grow steadily, there is no ERROR in `repl.log` (except F2/F5), `defects` = 0 |
 
-ERROR в логе за период: `jq -c 'select(.l == "error")' "$R/repl.log" "$R/verify.log"`.
+ERROR in the logs of the period: `jq -c 'select(.l == "error")' "$R/repl.log" "$R/verify.log"`.
 
-Сверено с кодом и тестами аренды:
-- F2: аренда — 60 с от времени сервера цели, `kill -9` её не снимает (README «Несколько процессов»); захват истёкшей чужой аренды — `TestIntegrationLeaseExpired`, отказ при живой — `TestIntegrationLeaseHeld`. Новый процесс — новый владелец (`hostname:pid:hex`), поэтому сразу после `kill -9` — `ErrLeaseHeld` с подсказкой и код `1`, а не повторы.
-- F4: прекращение записи через 2/3 срока без продления — `errLeaseExpiring`, временная ошибка (`TestIntegrationLeaseExpiringStopsWrites`, сетевой `TestIntegrationNetDstHangLease`); после `unpause` своя истёкшая аренда захватывается снова (`TestIntegrationAcquireLeaseOurs`, «своя истёкшая, никто не забирал»). Если цель стояла дольше, чем драйвер ждёт ответа, первые повторы после `unpause` могут ещё упасть на старых соединениях — это те же WARN.
-- F5: второй процесс файл состояния и аренду первого не трогает — `TestIntegrationLeaseHeld`.
+Checked against the code and the lease tests:
+- F2: the lease is 60 s by the server time of the target, `kill -9` does not release it (README "Several processes"). Taking an expired lease of another process: `TestIntegrationLeaseExpired`; a refusal while the lease is live: `TestIntegrationLeaseHeld`. A new process is a new owner (`hostname:pid:hex`), so right after `kill -9` there is `ErrLeaseHeld` with a hint and code `1`, not retries.
+- F4: writing stops after 2/3 of the lease term without a renewal: `errLeaseExpiring`, a temporary error (`TestIntegrationLeaseExpiringStopsWrites`, the network test `TestIntegrationNetDstHangLease`). After `unpause` its own expired lease is taken again (`TestIntegrationAcquireLeaseOurs`, "own expired lease, nobody took it"). If the target stood still for longer than the driver waits for a response, the first retries after `unpause` can still fail on the old connections: these are the same WARN.
+- F5: the second process does not touch the state file and the lease of the first one: `TestIntegrationLeaseHeld`.
 
-## 5. Известные ситуации
+## 5. Known situations
 
-- **E11000 по уникальному индексу**: повторяющийся раз в 5 с WARN `ошибка репликации, повтор` с `E11000 duplicate key` — повтор старой версии документа упёрся в более новое состояние другого документа на цели (README «Уникальные индексы»). Удалить на цели мешающий документ (из текста ошибки — индекс и значение ключа; под `repl` или root), репликатор продолжит сам, последующие события восстановят документ. В журнал; на готовность не влияет, если после этого сверка чистая.
-- **DDL между `START_TS` и копией схемы** — окно, аналог окна дампа в настоящей переливке:
-  - `create` коллекции, которую `copy-schema.js` уже создал, — терпится (код 48);
-  - `drop` коллекции, которая есть на цели, — репликатор останавливается с кодом `1`; решение — README «После остановки на drop». В репетиции дампа нет, но `drop` + пересоздание в окне всё равно ведут к ограничению (b) README «Ограничения»: в журнал;
-  - события коллекции, которую удалили до копии схемы, создают её на цели upsert-ом **без опций** (README «Ограничения», «Не поддерживаются»): `verify` покажет её в сверке схемы — как известное ограничение (WARN `схема: известное ограничение`), если `create` был в потоке сверки, иначе расхождением.
-- **rename/drop во время репетиции** — в журнал: rename при отставании репликатора может потерять обновления (README «Ограничения», (a)) — это честный дефект сверки; `drop` уводит ключи коллекции в «не проверено» с причиной `drop`.
+- **E11000 on a unique index**: WARN `replication failed, retrying` with `E11000 duplicate key`, repeated every 5 s. A repeat of an old version of a document has run into a newer state of another document on the target (README "Unique indexes"). Drop this index on the target (the error text has its name; as `repl` or root), do not delete the document. The replicator continues by itself. When the lag is < 10 s, create the index again as it is on the source, and check it with `verify --schema-only`. If the error begins with `createIndexes`, there is no index to drop: a new rehearsal from scratch is needed (section 8, cleanup). Write it in the journal; it does not affect readiness if the verification is clean after that.
+- **DDL between `START_TS` and the copy of the schema**: a window like the dump window in a real migration:
+  - `create` of a collection that `copy-schema.js` has already created is tolerated (code 48);
+  - `drop` of a collection that is on the target: the replicator stops with code `1`; the solution is in README "After a stop on drop" (run `unset START_TS` in window 1 before the restart). The rehearsal has no dump, but `drop` + recreation in the window still leads to limitation (b) of README "Limitations": write it in the journal;
+  - a collection that was dropped before the copy of the schema: if its `create`, `createIndexes`, inserts or replaces are after `START_TS`, they create it on the target again, and its `drop` stops the replicator, as above. Until the `drop` is applied, `verify` shows ERROR `schema: mismatch` with the reason `extra on the target`. Otherwise the collection does not appear on the target: the replicator skips the `drop` with WARN `no such collection on the target`, and there is no mismatch;
+  - a collection that was dropped and created again with options before the copy of the schema: after the `drop` is applied, the replicator creates it **without options** (README "Not supported"). The schema check at the end of the verification shows WARN `schema: known limitation`, `verify --schema-only` shows ERROR `schema: mismatch`.
+- **TTL index**: each cluster deletes expired documents by itself, so a document can be a defect `missing on the target` for up to a minute, until the source deletes it too: check it later with `verify --ids`. If this keeps `defects` above 0 in section 7, drop the TTL indexes on the target and start the verification over (README "Complete verification"); when only their schema mismatches are left, create them again as described there and repeat section 7. For a changed TTL, a dropped TTL index or a changed validator, see README "Not supported".
+- **rename/drop during the rehearsal**: write it in the journal. A rename can lose the updates made just before it, even at a lag of `0s` (README "Limitations", (a)): `verify` is right to report this as a defect: the data on the target really differs. `drop` makes the keys of the collection that are not checked yet unverified with the reason `drop`.
 
-## 6. Стоп-кран нагрузки
+## 6. Emergency stop of the load
 
-Если источник жалуется на нагрузку:
+If the source complains about the load:
 
-1. Сначала остановить `verify` (окно 2, Ctrl+C) — на репликатор это не влияет. Её основная цена — второй change stream, который повторяет просмотр oplog (без `updateLookup`), и чтения документов (`--rate`). Продолжить — той же командой без `--since`, пока позиция сверки в окне oplog; иначе — ERROR с подсказкой удалить файл позиции и начать с более позднего `--since`.
-2. Если мало — остановить репликатор (окно 1, Ctrl+C). Он продолжит с чекпойнта, пока позиция в окне oplog; выпал — нужна новая репетиция с нуля (раздел 8, уборка).
+1. First stop `verify` (window 2, Ctrl+C): this does not affect the replicator. Its main cost is the second change stream, which repeats the scan of the oplog (without `updateLookup`), and the document reads (`--rate`). To resume, use the same command without `--since`, as long as the position of the verification is inside the oplog window; otherwise there is the ERROR `verification aborted` with `verification stream fell out of the oplog window`: `START_TS` is outside the window too, so a new rehearsal from scratch is needed (section 8, cleanup).
+2. If this is not enough, stop the replicator (window 1, Ctrl+C). It continues from the checkpoint as long as the position is inside the oplog window; if it has fallen out, a new rehearsal from scratch is needed (section 8, cleanup).
 
-Обе остановки — в журнал с временем.
+Write both stops in the journal, with the time.
 
-## 7. Финал
+## 7. Final
 
-1. Окно 2: Ctrl+C (позиция записана). Репликатор **продолжает работать** — финальная сверка ждёт его чекпойнт.
-2. Убедиться, что позиция репликатора ушла за последние интересующие записи (лаг < 10 с при живых записях источника), и запустить:
-
-   ```sh
-   ./bin/mongo-replicator verify --until-caught-up --log-file "$R/verify.log"
-   ```
-
-   Сверка продолжает с позиции, догоняет чекпойнт, проверяет все ключи с временем события строго до него и выходит. Если источник затих, последнее событие может совпадать с позицией чекпойнта и в цель не входит (позиция сравнивается строго `>`): дождаться следующей записи или no-op сервера (раз в 10 с).
-
-   Итог — INFO `итог сверки`: `checked`, `matched`, `defects`, `unverified`, `sampled_out`, `queue`, `schema_defects`, пути `defects_file` и `unverified_file`.
-
-   При расхождении схемы итоговая сверка ждёт, пока чекпойнт пройдёт схему источника (до 30 с), и сверяет заново: расхождение из-за лага (DDL источника ещё не применена) так не считается дефектом. WARN `схема: расхождения могут быть лагом репликатора — перепроверьте: mongo-replicator verify --schema-only` — дождаться не удалось: при работающем репликаторе перепроверить `--schema-only`, и только устойчивое расхождение — дефект.
-3. «Не проверено» (горячие ключи — `hot`, удалённые коллекции — `drop`) — перепроверить:
+1. Window 2: Ctrl+C (the position is written). The replicator **keeps running**: the final verification waits for its checkpoint.
+2. Make sure that the position of the replicator has passed the last writes you are interested in (lag < 10 s with live writes on the source), set `RATE` to the `--rate` from the journal, and run:
 
    ```sh
-   ./bin/mongo-replicator verify --ids "$STATE_DIR"/verify/<dst-db>.<hash>.unverified.json --log-file "$R/verify.log"
+   ./bin/mongo-replicator verify --until-caught-up --rate "${RATE:?}" --log-file "$R/verify.log"
    ```
 
-   При дефектах — то же с `defects.json` (подсказка `перепроверьте: …` в логе). Отчёты перепроверки — рядом, `<…>.ids.defects.json`/`<…>.ids.unverified.json`; отчёты основной сверки не затираются.
-4. Остановить репликатор (Ctrl+C).
+   The verification resumes from the position, catches up with the checkpoint, checks all keys with an event time strictly before it, and exits. Do not press Ctrl+C: it would also exit with code `0` when there are no defects, although not everything is checked. If the source has gone quiet, the last event can coincide with the checkpoint position and is then not included in the goal (the position is compared strictly, `>`): wait for the next write or for a no-op of the server (every 10 s).
 
-### Критерии готовности
+   The result is INFO `verification result`: `checked`, `matched`, `defects`, `unverified`, `sampled_out`, `queue`, `schema_defects`, and the paths `defects_file` and `unverified_file`.
 
-**Готовы**, если всё верно:
-- `verify --schema-only` до старта — код `0` или каждое расхождение разобрано и записано;
-- финальная сверка `--until-caught-up` — код `0`: `defects` = 0, `schema_defects` = 0;
-- перепроверка «не проверено» через `--ids` — код `0`; оставшиеся «не проверено» объяснены в журнале (горячие ключи, `drop`);
-- F1–F7 прошли с ожидаемым поведением, после каждого лаг < 10 с и без дефектов;
-- F7: лаг < 10 с, RSS без роста, ERROR в логах только ожидаемые (F2, F5);
-- E11000, rename, drop, если были, разобраны и записаны.
+   On a schema mismatch the final verification waits until the checkpoint passes the schema of the source (up to 30 s) and compares again: this way a mismatch caused by lag (DDL of the source that is not applied yet) does not count as a defect. WARN `schema: mismatches may be caused by the replicator lag, recheck: mongo-replicator verify --schema-only` means that the wait did not succeed: repeat this step with the replicator running; only a persistent mismatch is a defect. ERROR `verification aborted` after the result (code `1`) means that the final schema was not read, and `schema_defects` is from the start of the run: repeat this step too.
+3. Look at the unverified keys: every WARN `unverified` has the reason, `hot` (the document kept changing) or `drop` (the collection was dropped). To look at the hot keys again, set `REPORT` to the path in `unverified_file`:
 
-**Не готовы**, если хоть одно:
-- дефект, подтверждённый `--ids`;
-- неожиданный выход репликатора с кодом `1` или повторы, которые не прекращаются сами (кроме E11000 из раздела 5);
-- лаг не сходится к < 10 с или растёт в F7;
-- рост RSS в F7.
+   ```sh
+   ./bin/mongo-replicator verify --ids "${REPORT:?}" --log-file "$R/verify.log"
+   ```
 
-При дефектах — разбор до настоящей переливки: `_id` и `ns` из `defects.json` (`src`/`dst` — документы, `reason`), время события — по `jq` в `repl.log`/`verify.log` около ERROR `дефект`.
+   With defects, do the same with `defects_file` (the hint `defects found, recheck them with the option --ids and this report file: …` in the log). `--ids` only helps to investigate: the report can be incomplete, and after a rename it looks under the old name. The reports of the recheck are next to them, `<…>.ids.defects.json`/`<…>.ids.unverified.json`; the reports and the counters of the main verification do not change. When the cause of the defects is clear, or if there are hot keys, start the verification over from `START_TS` (README "Complete verification") and repeat this section. If `START_TS` is already outside the oplog window, a new rehearsal is needed.
+4. Stop the replicator (Ctrl+C).
 
-### Журнал репетиции
+### Readiness criteria
 
-| Пункт | Значение |
+**Ready** if all of these are true:
+- `verify --schema-only` before the start: code `0`, or every mismatch is investigated and written down;
+- the verification began with `--since "$START_TS"`, and its final run `--until-caught-up` ended by itself with code `0`, with `defects`, `schema_defects` and `sampled_out` = 0, and the replicator was running with lag < 10 s during it. `queue` > 0 is normal with live writes: these keys changed after the checkpoint position;
+- `unverified` = 0, except for keys with the reason `drop` and for documents that change many times a second and stay `hot` after the verification was started over. **These hot documents are not checked**, and `--ids` does not change this: write their collections and number in the journal. The real migration checks them after the writes stop (README "Switching to the target");
+- F1–F7 went as expected, with lag < 10 s and no defects after each one;
+- F7: lag < 10 s, RSS does not grow, the logs have only the expected ERROR (F2, F5);
+- E11000, rename, drop and WARN `schema: known limitation`, if there were any, are investigated and written down.
+
+**Not ready** if at least one of these is true:
+- a defect that is still there after the verification was started over;
+- an unexpected exit of the replicator with code `1`, or retries that do not stop by themselves (except E11000 from section 5);
+- the lag does not get down to < 10 s, or grows in F7;
+- RSS grows in F7.
+
+Investigate defects before the real migration: `defects.json` has `ns`, `id`, `reason` and the documents `src` and `dst`. The time `t` of ERROR `defect` in `verify.log` is when the verification found the defect; the change itself was earlier, and no log has its time. Look in `repl.log` before `t` for WARN, ERROR and changes of this collection (`rename`, `drop`).
+
+### Rehearsal journal
+
+| Item | Value |
 |---|---|
-| дата, машина, версия (`revision` в логе) | |
-| `START_TS`, окно oplog (если короче часа) | |
-| `verify --schema-only`: код, расхождения | |
-| время догона, скорость догона (операций/с) | |
-| `--rate` / `--sample` сверки | |
-| F1 … F7: итог, отклонения от ожидания | |
-| F7: лаг, RSS репликатора и `verify` по времени | |
-| финальный `итог сверки` (счётчики), `--ids`: код | |
-| неожиданные события: rename, drop, E11000, стоп-кран | |
-| решение: готовы / не готовы, причина | |
+| date, machine, version (`revision` in the log) | |
+| `START_TS`, oplog window (if shorter than an hour) | |
+| `verify --schema-only`: code, mismatches | |
+| catch-up time, catch-up rate (operations/s) | |
+| `--rate` of the verification | |
+| F1 … F7: outcome, deviations from the expected | |
+| F7: lag, RSS of the replicator and `verify` over time | |
+| final verification: code, `verification result` (counters), hot documents not checked | |
+| unexpected events: rename, drop, E11000, emergency stop | |
+| decision: ready / not ready, reason | |
 
-## 8. Уборка
+## 8. Cleanup
 
 ```sh
-docker compose -f deploy/rehearsal/docker-compose.yml down -v   # цель и её тома (данные, keyfile)
-rm "$STATE_DIR"/<dst-db>.*.json                                  # файл состояния репликатора (трафик)
-rm -r "$STATE_DIR"/verify                                        # позиция, блокировка и отчёты сверки — после переноса итогов в журнал
-rm deploy/rehearsal/.env                                         # пароль root стенда
+docker compose -f deploy/rehearsal/docker-compose.yml down -v   # the target and its volumes (data, keyfile)
+rm "${STATE_DIR:?}/${DST_DB:?}".*.json                           # state file of the replicator (traffic)
+rm -r "${STATE_DIR:?}/verify"                                    # position, lock and reports of the verification: after the results are in the journal
+rm deploy/rehearsal/.env                                         # root password of the stand
 ```
 
-Логи `$R/*.log` и журнал сохранить.
+Keep the logs `$R/*.log` and the journal. Close the `tmux` windows of the rehearsal: their variables (`DST_URI`, `DST_DB`, `START_TS`, `STATE_DIR`) would also apply to a real migration started there.

@@ -1,658 +1,376 @@
 # mongo-replicator
 
-Односторонняя репликация MongoDB через change streams.
+Copies the changes of one MongoDB database to another cluster while the source stays in use. You load a dump into the target, the replicator applies all later changes, and you switch the application when ready.
 
-Назначение: миграция базы между кластерами MongoDB (в том числе одной версии) — дамп заливается на цель, затем репликатор непрерывно догоняет её до источника, пока не придёт время переключиться. Нужны только права на чтение базы источника и на запись в базу цели: прав на весь кластер, как у `mongosync` или при чтении oplog, не требуется.
+## Scope
 
-Реплицируется одна база источника (`--db`): поток уровня базы, на источнике достаточно прав на чтение этой базы. На цели база может называться иначе (`--dst-db`). Несколько баз — несколько процессов, по одному на базу, в том числе в один целевой кластер (см. [«Несколько процессов»](#несколько-процессов)).
+The tool is built for one case: moving a single database from MongoDB 8.0 to 8.0 when you do not fully control the source cluster, for example when you only have the `read` role on that database.
 
-Переносятся DML (`insert`, `update`, `replace`, `delete`) и DDL `create`, `rename`, `createIndexes`, `dropIndexes`. Удаления (`drop` коллекции, `dropDatabase`) не применяются, а останавливают репликатор — решает оператор (см. [«Удаления»](#удаления)).
+Real-world use covers only these versions. Other versions may work but are not tested.
 
-## Требования
+With full control of the source, use `mongosync` or MongoDB's own replication.
 
-- источник: replica set, MongoDB 6.0+ (нужен `showExpandedEvents` для DDL);
-- цель: replica set, MongoDB 4.4+ (интеграционные тесты — на 8.0; возможности 8.0, которых нет в 4.4, — clustered, time-series, `changeStreamPreAndPostImages` и т. п. — не используются ни репликатором, ни [сверкой](#сверка)); в базу `--dst-db` пишет только репликатор (в ней же — его служебная коллекция `_replicator_checkpoint`, см. [«Чекпойнт»](#чекпойнт)); другие базы целевого кластера могут использоваться, в том числе другими процессами репликатора;
-- на цели уже восстановлен полный дамп источника, а `--start-ts` указывает на момент **до** начала этого дампа и ещё попадает в окно oplog источника;
-- права на источнике и цели — см. [«Права»](#права);
-- сборка: Go 1.26 (`make build` также выполняет `go mod tidy` и `go mod vendor`); тесты, линтер и `make run` — Docker с compose.
+## What it does
 
-## Запуск
+It replicates inserts, updates, replaces and deletes, the creation and renaming of collections, and the creation and removal of indexes. It [stops on a drop](#deletions) and [skips some changes](#not-supported). `mongo-replicator verify` [compares the target with the source](#verification).
 
-```sh
-make build    # bin/mongo-replicator, ревизия из git describe
+One process replicates one source database (`--db`) to one target database (`--dst-db`), which can have another name. It saves its position, the checkpoint, in the collection `_replicator_checkpoint` of the target database and continues from it after a restart.
+
+## Requirements
+
+- Source: a replica set, MongoDB 6.0 or later. Target: a replica set, MongoDB 4.4 or later. This is the technical minimum, see [Scope](#scope).
+- A full dump of the source database is restored on the target before the first run.
+- `--start-ts` is a moment **before** the dump started, still inside the oplog window of the source: the period for which the source keeps its log of changes.
+- **Only the replicator writes to the target database until the [switch](#switching-to-the-target).** The only exceptions are the manual changes in [Complete verification](#complete-verification), [Unique indexes](#unique-indexes) and [Not supported](#not-supported). Other databases of the target cluster can be used freely.
+- Go 1.26 to build.
+
+| Command | Role on the source | Role on the target |
+|---|---|---|
+| `mongo-replicator` | `read` on `--db` | `readWrite` on `--dst-db` |
+| `mongo-replicator verify` | `read` on `--db` | `read` on `--dst-db` |
+
+## Quick start
+
+The examples use the source `shop` and the target `shop_new`. To try it on a test target first, follow the [rehearsal runbook](docs/runbook-rehearsal.md).
+
+1. Build `bin/mongo-replicator` with `make build`.
+
+2. Set the connection strings. Keep the single quotes: without them the shell cuts the string at `&`. Do not write passwords here: other users could see them in `ps`. All programs below [ask for them](#passwords).
+
+   ```sh
+   export SRC_URI='mongodb://repl@src1:27017,src2:27017/?replicaSet=rs-src&authSource=admin'
+   export DST_URI='mongodb://repl@dst1:27017,dst2:27017/?replicaSet=rs-dst&authSource=admin'
+   ```
+
+3. **At least two minutes before the dump, stop everything on the source that renames or drops collections of `shop`, or runs `$out` or `mapReduce` in the mode `replace` (the default).** Otherwise the target can [lose documents without an error](#limitations). `$out` and `mapReduce` can run again when the dump is finished, except those that replace a [collection with options](#not-supported). **Jobs that rename or drop collections must [stay off until the switch](#limitations).**
+
+   Then save the start time and take the dump **while all source nodes are up and in sync**: if they lag by a minute, it can miss changes without an error. The start time is 60 seconds back, in case the clocks differ slightly. Keep the printed number.
+
+   ```sh
+   START_TS=$(( $(date +%s) - 60 )); echo "START_TS=$START_TS"
+   (umask 077; mongodump --uri "$SRC_URI&readConcernLevel=majority" --db shop --excludeCollection _replicator_checkpoint --out "dump-$START_TS")
+   ```
+
+   **Keep `readConcernLevel=majority`**: without it the dump can miss documents whose deletion the source rolls back later, and they are **lost without an error**. If `SRC_URI` has no options, end it with `/?`. `umask 077` keeps the dump private. Use a new directory for every dump: `mongodump` leaves old files in an existing one, and they would be restored too. If there are time series collections, [leave them out](#not-supported).
+
+   **Keep `--excludeCollection`.** If the source was once a replication target itself, its old checkpoint would get to the target. The replicator can then ignore `--start-ts`, continue from the wrong position and **silently skip changes**. Use the same option when you dump a target database to load it somewhere else.
+
+4. Restore the dump into a target database that is empty or does not exist: in `mongosh "$DST_URI"`, `db.getSiblingDB("shop_new").getCollectionNames()` must print `[]`. Here it gets another name, `shop_new`. To keep the name, leave out `--nsFrom` and `--nsTo`, but not `--nsInclude`: without it, all databases found in the directory are restored.
+
+   ```sh
+   mongorestore --uri "$DST_URI" --nsInclude 'shop.*' --nsFrom 'shop.*' --nsTo 'shop_new.*' --stopOnError --maintainInsertionOrder "dump-$START_TS"
+   ```
+
+   **Go on only if both the dump and the restore ended without an error (exit code `0`).** Without `--stopOnError`, `mongorestore` leaves out documents that the target rejects, for example old ones that do not match a newer validator, and still exits with `0`. `verify` does not notice that they are missing. After an error, fix its cause and repeat from step 3 with another empty target database. `--maintainInsertionOrder` keeps the order of the documents: a capped collection deletes the oldest first.
+
+5. Do the [checks before the first run](#checks-before-the-first-run).
+
+6. Start the replicator, best inside `tmux`: it runs for hours or days. Leave out `--dst-db` if the name is the same.
+
+   ```sh
+   ./bin/mongo-replicator --db shop --dst-db shop_new --start-ts "$START_TS" --log-file shop.log
+   ```
+
+7. Start [`verify`](#verification) in another window. Set `SRC_URI`, `DST_URI` and `START_TS` there too. When the lag is close to zero, plan the [switch](#switching-to-the-target).
+
+**Restart.** Stop with Ctrl+C, run `unset START_TS`, and start the same command without `--start-ts`: the replicator continues from the checkpoint. **If the checkpoint is lost, never start again with the old `START_TS`**: after a rename this can [lose documents without an error](#limitations). Do a new full load, also after a stop longer than the oplog window.
+
+**New full load.** Needed when the replicator [cannot continue](#exit-codes-and-recovery) or `verify` [cannot check everything](#complete-verification). **Never do it after the [switch](#switching-to-the-target)**: the source does not have the new data.
+
+1. Stop the replicator and `verify` for this database.
+2. Choose a new target database name, for example `shop_new2`. The replicator needs `readWrite` on it. **Never load into the old database**, even with `mongorestore --drop`: its checkpoint stays, so `--start-ts` is ignored, and old collections can mix with the new data, which `verify` does not notice.
+3. Repeat the quick start from step 3 with a new `START_TS` and the new name everywhere: `--nsTo`, the checks, `--dst-db`, `verify`, later the application.
+
+If the old name must stay, the administrator of the target cluster has to drop the whole old database before step 3. This cannot be undone: check the cluster and the name first. Then also [start `verify` over](#complete-verification).
+
+## Checks before the first run
+
+Run them in `mongosh` as the user of the replicator. No error means that the check passed; `tryNext()` may print `null` or a change.
+
+On the source (`mongosh "$SRC_URI"`):
+
+```js
+// 1. the change stream opens; error 13 means that the role is missing
+const stream = db.getSiblingDB("shop").watch([], {showExpandedEvents: true});
+stream.tryNext(); stream.close();
+
+// 2. the start time is inside the oplog window: put your START_TS in place of the number;
+//    error 286 ChangeStreamHistoryLost means that it is too old, take a new dump
+const fromStart = db.getSiblingDB("shop").watch([], {startAtOperationTime: Timestamp({t: 1791900000, i: 0})});
+fromStart.tryNext(); fromStart.close();
 ```
 
-| Опция | Env | По умолчанию | Форма | |
+On the target (`mongosh "$DST_URI"`):
+
+```js
+// 3. writing works; the collection gets a new name every time, so your data is not touched
+const d = db.getSiblingDB("shop_new");
+const probe = d.getCollection("probe_" + new ObjectId());
+probe.insertOne({_id: 1}, {writeConcern: {w: "majority"}});
+probe.drop();
+
+// 4. there is no checkpoint yet: must print 0
+d.getCollection("_replicator_checkpoint").countDocuments();
+```
+
+## Options
+
+There are two forms, each with its own `--help`: `mongo-replicator [options]` and `mongo-replicator verify [options]`. `verify` must be the first argument.
+
+| Option | Env | Default | Form | Meaning |
 |---|---|---|---|---|
-| `--src` | `SRC_URI` | обязательна | обе | URI источника; без пароля в URI пароль запрашивается в терминале (см. [«Пароли»](#пароли)) |
-| `--dst` | `DST_URI` | обязательна | обе | URI цели; пароль — так же, как для `--src` |
-| `--start-ts` | `START_TS` | `0` | запуск | unix-сек, с которых читать поток при отсутствии чекпойнта |
-| `--batch` | `BATCH_SIZE` | `1000` | запуск | максимум операций в одной пачке записи, `>= 1` |
-| `--db` | `DB` | обязательна | обе | база источника (поток уровня базы) |
-| `--dst-db` | `DST_DB` | как `--db` | обе | база на цели, куда пишется всё: DML, DDL, обе стороны rename |
-| `--apply-drop` | `APPLY_DROP` | — | запуск | разрешить `drop` коллекции источника `<db>.<коллекция>` (см. [«После остановки на drop»](#после-остановки-на-drop)); флаг можно повторять, в env — через запятую; флаг заменяет `APPLY_DROP`, а не дополняет |
-| `--log-level` | `LOG_LEVEL` | `info` | обе | уровень лога в консоли (stdout): `debug`, `info`, `warn`, `error` (см. [«Логи»](#логи)) |
-| `--log-file` | `LOG_FILE` | — | обе | путь к файлу лога: JSON, дозапись; каталог должен существовать |
-| `--log-file-level` | `LOG_FILE_LEVEL` | `info` | обе | уровень лога в файле, те же значения; только вместе с `--log-file` |
-| `--progress` | `PROGRESS` | `auto` | запуск | `tty` — панель статуса в терминале, `plain` — построчный лог, `auto` — панель, если stdout — терминал (см. [«Панель статуса»](#панель-статуса)) |
-| `--no-clear` | `NO_CLEAR` | — | запуск | не очищать экран перед панелью статуса; по умолчанию экран очищается до строк запуска, и они остаются видны над панелью; в режиме `plain` не действует; с `--progress tty` при перенаправленном stdout последовательность очистки попадёт в файл вместе с остальными последовательностями панели |
-| `--state-dir` | `STATE_DIR` | `$XDG_STATE_HOME/mongo-replicator` или `~/.local/state/mongo-replicator` | обе | каталог файлов состояния на машине: накопленный трафик процессов и сводка по ним (см. [«Состояние на машине»](#состояние-на-машине)), позиция и отчёты сверки в подкаталоге `verify/` |
+| `--src` | `SRC_URI` | required | both | source URI |
+| `--dst` | `DST_URI` | required | both | target URI |
+| `--db` | `DB` | required | both | source database |
+| `--dst-db` | `DST_DB` | same as `--db` | both | target database |
+| `--start-ts` | `START_TS` | `0` | replicator | unix seconds to start from; only for the first run after a full load, ignored if there is a checkpoint |
+| `--batch` | `BATCH_SIZE` | `1000` | replicator | maximum number of operations in one write batch |
+| `--apply-drop` | `APPLY_DROP` | none | replicator | allow the drop of `<db>.<collection>` once per run; repeat the flag, or separate by commas in env; the flag replaces the env value. See [After a stop on drop](#after-a-stop-on-drop) |
+| `--progress` | `PROGRESS` | `auto` | replicator | `tty`: status panel; `plain`: log lines; `auto`: panel if stdout is a terminal and `TERM` is not `dumb` |
+| `--no-clear` | `NO_CLEAR` | off | replicator | do not clear the screen before the panel |
+| `--log-level` | `LOG_LEVEL` | `info` | both | console log level: `debug`, `info`, `warn`, `error` |
+| `--log-file` | `LOG_FILE` | none | both | also write a JSON log to this file; its directory must exist |
+| `--log-file-level` | `LOG_FILE_LEVEL` | `info` | both | log level of the file, same values; only with `--log-file` |
+| `--state-dir` | `STATE_DIR` | `$XDG_STATE_HOME/mongo-replicator` or `~/.local/state/mongo-replicator` | both | directory for [traffic totals](#traffic) and [`verify` files](#complete-verification) |
+| `--since` | `VERIFY_SINCE` | none | `verify` | unix seconds; check documents changed from this moment; required on the first run |
+| `--rate` | `VERIFY_RATE` | `200` | `verify` | maximum number of documents read from the source per second |
+| `--sample` | `VERIFY_SAMPLE` | `1` | `verify` | share of documents to check, above 0 and up to 1; the switch [needs 1](#complete-verification) |
+| `--until-caught-up` | `VERIFY_UNTIL_CAUGHT_UP` | off | `verify` | finish when `verify` has caught up with the checkpoint and all changes before that point are checked |
+| `--ids` | none | none | `verify` | recheck (check again) the documents of a report file and exit |
+| `--schema-only` | none | off | `verify` | compare only the schema and exit |
 
-Форма: `запуск` — опция репликатора (`mongo-replicator [опции]`), `обе` — общая с формой сверки (`mongo-replicator verify [опции]`, свои опции — в [«Сверке»](#сверка)). Опция другой формы — ошибка, выход с кодом `2`. `verify` должна быть первым аргументом: любой позиционный аргумент в форме запуска (`--log-level debug verify`, `-- verify`) — выход с кодом `2` с этой подсказкой. У каждой формы своя справка: `mongo-replicator --help` и `mongo-replicator verify --help`.
+`--ids` and `--schema-only` cannot be combined with each other or with `--since`, `--sample` and `--until-caught-up`.
 
-Без `--db` или с пустым `DB=` — выход с кодом `2`. Уровни лога принимаются только в нижнем регистре и только из списка (`INFO`, `1`, `trace` — выход с кодом `2`); пустые `LOG_LEVEL=` и `LOG_FILE_LEVEL=` — тоже ошибка, пустой `LOG_FILE=` — файла нет. `--log-file-level` без `--log-file` — выход с кодом `2`; `--progress` — только `auto`, `tty`, `plain` (пустое `PROGRESS=` — тоже ошибка, код `2`); `NO_CLEAR` — `true`/`1` или `false`/`0` (а также `t`/`T`/`TRUE`/`True` и `f`/`F`/`FALSE`/`False`), пустое `NO_CLEAR=` — включено, другое значение (`yes`) — выход с кодом `2`, а заданный в env `NO_CLEAR=true` из командной строки не снять (`--no-clear=false` — ошибка, код `2`); ошибка открытия файла лога (нет каталога, нет прав) и ошибка создания каталога `--state-dir` — тоже. Имена `--db` и `--dst-db` проверяются по правилам MongoDB (без `/\. "$` и NUL, не длиннее 63 байт); служебные базы (`admin`, `config`, `local`, в любом регистре) указать нельзя. Элементы `--apply-drop` — namespace базы `--db` (`<db>.<коллекция>`, коллекция непустая, имя разбивается по первой точке: `db.a.b` — коллекция `a.b`); пробелы вокруг срезаются, пустой `APPLY_DROP=` — пустой список.
+## Passwords
 
-Опции принимаются только с двумя дефисами: `--src`, а не `-src`, как было в первой версии (`-src` разбирается как набор коротких флагов `-s -r -c`).
+Put only the user name into `SRC_URI` and `DST_URI`. `mongodump`, `mongorestore`, `mongosh` and the replicator then ask for the password in the terminal. The replicator asks first for the source, then for the target, and only if both stdin and stderr are a terminal.
 
-```sh
-./bin/mongo-replicator \
-    --src "mongodb://repl@src1:27017,src2:27017/?replicaSet=rs8&authSource=admin" \
-    --dst "mongodb://repl@dst1:27017,dst2:27017/?replicaSet=rsdst&authSource=admin" \
-    --db marketplace \
-    --start-ts 1791900000
-```
-
-Пароля в URI нет — при старте он будет запрошен в терминале, отдельно для источника и цели (см. [«Пароли»](#пароли)).
-
-Типичный запуск — вручную в `tmux` на часы и дни: в консоли панель статуса и предупреждения над ней, полный JSON-лог — в файле (см. [«Панель статуса»](#панель-статуса), [«Логи»](#логи)):
+**Without a terminal** (`nohup`, a service), the replicator and `verify` need URIs with passwords in their environment. Paste this block, then the source URI and the target URI with their passwords (`mongodb://repl:password@...`), and press Enter after each. They are not shown:
 
 ```sh
-./bin/mongo-replicator --src "$SRC_URI" --dst "$DST_URI" --db marketplace \
-    --log-file /var/log/repl/marketplace.log
+(
+  read -rs SRC_URI
+  read -rs DST_URI
+  export SRC_URI DST_URI
+  nohup ./bin/mongo-replicator --db shop --dst-db shop_new --log-file shop.log >/dev/null 2>>shop.stderr &
+)
 ```
 
-### `--dst-db`
+**Keep the parentheses**: they keep the passwords out of your shell variables. Other commands, `--src` and `--dst` would show them in `ps`. For the first run, add `--start-ts "$START_TS"`. Keep the stderr file: errors in the options and crashes are written there.
 
-База на цели называется иначе (`marketplace` → `marketplace_v2`), в том числе копия рядом с оригиналом на том же целевом кластере:
+**From a file.** Run `touch ~/repl.env; chmod 600 ~/repl.env`, then write `SRC_URI='...'` and `DST_URI='...'` into it, with the single quotes. In the block, put `set -a; . ~/repl.env; set +a` in place of the `read` and `export` lines.
+
+In a password inside a URI, percent-encode special characters: `%` is `%25`, `/` is `%2F`, `:` is `%3A`, `@` is `%40`, `'` is `%27`. `GSSAPI` (Kerberos) is not supported.
+
+## Several processes
+
+Run one process per target database, each with its own log file.
+
+A running process reserves its target database (a lease). A second process for the same database exits with code `1` and `target database lease is held`. A lease can last up to 60 seconds longer than its process: if no other replicator is running, wait and start again.
+
+**Do not pause the process** (Ctrl+Z, `kill -STOP`, a suspended machine) for longer than 40 seconds: stop it and start it again. After a long pause another process may own the database, and the resumed one can still send **one late write** over its data before it notices.
+
+A write that was already sent can also finish on the target **after the process has stopped**, and overwrite newer data of the next process. If the target was slow or did not respond, start again only when it works normally.
+
+Do not delete `_replicator_checkpoint` while the replicator runs: its position is lost, and only a [new full load](#quick-start) helps. The process usually exits, but if it was started with `--start-ts` or `START_TS`, it can start again from that old time: then stop it.
+
+## Status and logs
+
+In a terminal the replicator shows a panel, with warnings and errors above it.
+
+```
+● running  shop → shop_new   uptime 1m13s
+── replication ───────────────────────────────────────────────────────────────────────────
+  lag        0s             applied up to 11:34:50
+  rate       24/s           ▏▆▅▅▄█▇▆▅▅▅▆▇▇▆▅▅▆█▆▆▕ 15–30/s
+  applied    1 437          batch 11:34:53: 1 (ins 1) in orders
+  DDL        11:33:49       createIndexes shop.orders (v_1)
+── traffic ───────────────────────────────────────────────────────────────────────────────
+  source     ↓ 21.8 KiB/s   ▏▆▅▅▅█▇▆▆▅▅▇▇▇▆▅▅▆█▆▆▕ total ↓ 1.5 MiB ↑ 370.3 KiB
+  target     ↑ 24.3 KiB/s   ▏▆▅▅▄█▇▆▆▅▅▆▇▇▆▅▅▆█▆▆▕ total ↑ 1.7 MiB ↓ 755.4 KiB
+  machine    processes 1, active 1 · at 11:34  total ↓ 1.2 MiB ↑ 1.4 MiB
+```
+
+`lag` is how far the target is behind the source. Everything before `applied up to` is on the target.
+
+Ctrl+C stops normally. Ctrl+Z pauses replication too; continue with `fg`, not `bg`, and see [Several processes](#several-processes). Ctrl+\\ is an emergency exit.
+
+**Use `--log-file` together with the panel**: with the panel, `info` messages go only to the file. Rotate the log file with `logrotate` and `copytruncate`.
+
+Every 10 seconds the JSON log has a message `progress` (field `m`). **Watch the lag and the warnings.** The replicator retries all errors forever, without exiting, except the permanent ones in [Exit codes and recovery](#exit-codes-and-recovery). Alert when `lag_sec` grows or is missing.
+
+## Traffic
+
+The replicator counts its traffic with both clusters, without network overhead and `verify`: a network bill will be higher.
+
+The panel and `progress` show the traffic since the start. One file per target database in `--state-dir` keeps the total of all runs. To reset it, stop the process and delete the file. The `machine` line of the panel adds up all these files.
+
+For one total of several users, create a common directory and start all replicators with `--state-dir /var/lib/mongo-replicator`. All users must be in the group `repl`. Only one of them can run `verify` with this directory: its files are private.
 
 ```sh
-./bin/mongo-replicator --src "$SRC_URI" --dst "$DST_URI" \
-    --db marketplace --dst-db marketplace_v2 --start-ts 1791900000
+sudo install -d -m 2770 -g repl /var/lib/mongo-replicator
 ```
 
-Дамп на цель заливается сразу под новым именем:
+## Verification
+
+`verify` compares the target with the source while both are in use. It never writes to the target, and stopping it does not affect the replicator.
 
 ```sh
-mongorestore --uri "$DST_URI" --nsFrom 'marketplace.*' --nsTo 'marketplace_v2.*' dump/
+./bin/mongo-replicator verify --db shop --dst-db shop_new --since "$START_TS" --log-file shop.verify.log
 ```
 
-На цели пишется только в `--dst-db`, база с именем источника там не появляется. Чекпойнт — свой у каждой базы цели (в её коллекции `_replicator_checkpoint`), поэтому две копии одной базы на одном целевом кластере (`--dst-db marketplace_v2` и `--dst-db marketplace_v3`) реплицируются двумя процессами одновременно (см. [«Несколько процессов»](#несколько-процессов)).
+**What it checks:** every document changed on the source after `--since`, byte by byte, and the schema: collections with their options, indexes and views.
 
-URI удобно держать в `cmd/mongo-replicator/.env` (он в `.gitignore`):
+**What it does not prove:**
 
-```sh
-# cmd/mongo-replicator/.env
-SRC_URI='mongodb://repl@src1:27017/?replicaSet=rs8&authSource=admin'
-DST_URI='mongodb://repl@dst1:27017/?replicaSet=rsdst&authSource=admin'
-DB=marketplace
-```
+- It does not check documents that have not changed since `--since` (they come from the dump), stored functions (`system.js`), or the documents and indexes of time series collections. It does not compare the number of documents.
+- Exit code `0` means "no defects found". It allows documents that were not checked, see [Complete verification](#complete-verification).
 
-URI в `.env` — в одинарных кавычках: без них `&` при `. .env` шелл примет за запуск в фоне, и `SRC_URI` останется пустым.
+Without a mode option, `verify` runs until you press Ctrl+C or the source database is dropped. Except for `--schema-only`, it needs a running replicator: a document is checked only after the checkpoint has moved past its change. If there is no checkpoint yet, `verify` waits and warns once a minute.
 
-```sh
-set -a; . cmd/mongo-replicator/.env; set +a
-./bin/mongo-replicator --start-ts 1791900000
-```
+Give the first run the same time as `--start-ts`. Later runs continue from the saved position and ignore `--since`. After a stop longer than the oplog window `verify` cannot continue.
 
-`--start-ts` нужен только на первом запуске: дальше поток продолжается с чекпойнта на цели, а опция игнорируется.
+### Results
 
-### Чекпойнт
+`verify` logs `verification` with the current counters every 10 seconds, and `verification result` at the end.
 
-Чекпойнт хранится на цели в самой базе цели — в служебной коллекции `<dst-db>._replicator_checkpoint`, один документ `_id: "checkpoint"`. Отдельной базы для чекпойнтов нет: на цели достаточно прав на одну базу, а чекпойнт живёт и удаляется вместе с данными. Посмотреть:
+| Field | Meaning | What to do |
+|---|---|---|
+| `defects` | the target document is different, missing or extra | see below |
+| `unverified` | no answer; reason `hot`: the document changed during all 5 attempts; `drop`: its collection was dropped or moved to another database; `stopped`: `--ids` was stopped | see below |
+| `queue` | changed documents that were not checked before the exit | run `verify` again |
+| `sampled_out` | changes skipped because of `--sample`; later runs do not check them either. Only in `verification result` | [start over](#complete-verification) before the switch |
+| `schema_defects` | collections, options, indexes or views are different | see the messages `schema: mismatch`. It can be lag, so repeat with `--schema-only`. If a mismatch stays, see [Not supported](#not-supported) |
+
+- `schema: known limitation` is not counted in `schema_defects`: the replicator does not carry over [the options of new collections and new views](#not-supported). `--schema-only` reports them as `schema: mismatch`.
+- `defects`, `unverified` and `sampled_out` add up over all runs that continue from the same saved position (`--ids` and `--schema-only` do not). After one defect, each of these runs exits with code `1`, even if the defect is gone. A TTL index can cause [false defects](#complete-verification).
+- To see whether a defect is still there, run `verify --ids` with the file from `defects_file` or `unverified_file`. **Its result is not enough for the switch**: a report can be incomplete, and after a rename `--ids` looks under the old name and finds no defects.
+- If a defect remains, the target document is wrong: do a [new full load](#quick-start).
+
+### Complete verification
+
+**The [switch](#switching-to-the-target) needs one verification that has checked every change since `START_TS`:**
+
+- It began with `--since "$START_TS"`. The field `since` in its position file shows this.
+- `defects`, `unverified` and `sampled_out` are `0`. The only exception is `unverified` for collections dropped on the source. Set `UNVERIFIED` to the path in `unverified_file`. This command must print the value of `unverified` **twice**, below 10000:
+
+  ```sh
+  jq -s '.[0].counts.unverified, (.[1] | if all(.reason == "drop") then length else "no" end)' "${UNVERIFIED%.unverified.json}.json" "$UNVERIFIED"
+  ```
+
+Otherwise **start over**: stop `verify`, delete the position file `<state-dir>/verify/<target database>.<code>.json`, and run `verify` with `--since "$START_TS"`, without `--sample` and `VERIFY_SAMPLE`. It checks all changes again: about 80 documents per second, or 200 with `--rate 1000`. This works only while `START_TS` is inside the oplog window. After that, do a [new full load](#quick-start).
+
+**TTL indexes** can cause false defects `missing on the target` every time you start over: the target may delete an expired document a minute before the source. Then drop these indexes on the target, wait five minutes and start over. The replicator still applies the deletions of the source. `verify` reports a schema mismatch until you create the indexes again in step 4 of the [switch](#switching-to-the-target), not earlier. Copy the definitions from `getIndexes()` on the source: with a lower `expireAfterSeconds` the target would **delete documents that the source still has**.
 
 ```js
-db.getSiblingDB("marketplace_v2")._replicator_checkpoint.findOne({}, {token: 0})   // --dst-db
+db.getSiblingDB("shop_new").runCommand({createIndexes: "sessions", indexes: [ /* copied definition */ ]})
 ```
 
-| Поле | |
-|---|---|
-| `db`, `dst_db` | пара баз, для которой записан чекпойнт: `--db` и `--dst-db` |
-| `token` | resume token потока — применённая позиция |
-| `clusterTime`, `updatedAt` | время применённой позиции (время кластера источника) и время её сохранения |
-| `owner`, `lease_until` | аренда: есть, пока процесс работает (или пока не истекла аренда упавшего), см. [«Несколько процессов»](#несколько-процессов) |
+The reports `*.defects.json` and `*.unverified.json` in the same directory **contain documents of your database**, at most 10,000 each.
 
-Чекпойнт помнит базу источника, для которой записан. Сменить `--db` поверх существующего чекпойнта нельзя — выход с кодом `1` (`ErrDBMismatch`, см. [«Восстановление»](#восстановление)). Другая `--dst-db` — другая база с другим чекпойнтом: без `--start-ts` это выход с кодом `1` (`чекпойнта нет и start-ts не задан`).
+**Load on the source.** `verify` adds a second change stream and up to `--rate` document reads per second. If `queue` keeps growing when the replicator has no lag, raise `--rate`, and give it again on every run. If the load is too high, press Ctrl+C: the position is saved, unless a warning says `not written`.
 
-Служебная коллекция создаётся сама при захвате аренды на старте. Поэтому опечатка в `--dst-db` оставляет на цели пустую базу с этим именем и пустой `_replicator_checkpoint`: документ без позиции процесс при выходе удаляет, а коллекцию и базу — нет. Удалите её вручную (`db.getSiblingDB("<опечатка>").dropDatabase()`).
+## Switching to the target
 
-Удалить служебную коллекцию у работающего процесса — значит потерять позицию: процесс выйдет с кодом `1` (`ErrLeaseLost`) на следующем продлении аренды или сохранении чекпойнта, а рестарт без `--start-ts` — с `чекпойнта нет и start-ts не задан`.
+Before you start: the replicator is running, the lag is close to zero, and the verification is [complete](#complete-verification) so far. If not, start it over now: it can take long. If only documents that change many times a second stay `hot`, start over after step 1, when nothing changes them.
 
-**Новая полная заливка** (например, после выхода с кодом `1` из-за выпадения из oplog): остановите процесс этой базы и удалите чекпойнт — служебную коллекцию или всю базу цели, — затем залейте дамп и запустите с новым `--start-ts`:
+1. **Stop all writes to the source database**, including background jobs. Note the time.
+2. Wait until the lag is `0s` **and** the time in `applied up to` (`applied_at` in the log, UTC) is later than the time of step 1. This is the clock of the source cluster, so allow a minute for a difference between clocks. Without writes this time still moves.
+3. **Keep the replicator running.** Stop the running `verify` with Ctrl+C and start it with `--until-caught-up` and your usual `--rate` and `--state-dir`. If `verify` has never run, also add `--since "$START_TS"`. Without writes on the source, `queue` can stay the same for tens of seconds.
 
-```js
-db.getSiblingDB("marketplace_v2")._replicator_checkpoint.drop()   // или db.getSiblingDB("marketplace_v2").dropDatabase()
-```
+   ```sh
+   ./bin/mongo-replicator verify --db shop --dst-db shop_new --until-caught-up --log-file shop.verify.log
+   ```
 
-`mongorestore --drop` служебную коллекцию не удаляет: её нет в дампе источника. Накопленный трафик хранится не в чекпойнте, а в файле на машине, и удаление чекпойнта или базы его не сбрасывает (см. [«Состояние на машине»](#состояние-на-машине)).
+4. Check the result, still with the replicator running:
 
-**Дамп и резервные копии.** Служебная коллекция может оказаться в базе источника: например, источник раньше сам был целью репликации в обратную сторону. Дамп для начальной заливки снимайте без неё:
+   - The [verification is complete](#complete-verification). If not, start it over. If this takes too long, let the application write to the source again and switch later.
+   - If you dropped [TTL indexes](#complete-verification) and everything else here is in order, create them again now.
+   - `schema_defects` is `0`, see [Results](#results), and there are no warnings `schema: known limitation`. If there are, follow [Not supported](#not-supported) now.
+   - Any time series collections and changed stored functions are [copied separately](#not-supported): `verify` does not check their content.
+   - `verify` ended **by itself**, not by Ctrl+C, with exit code `0`, and `queue` is `0`. If not, or after any change by hand, repeat steps 2 and 3. The counters can be `0` without a complete check.
+
+5. Stop the replicator with Ctrl+C and wait for `stopped by signal` and exit code `0`.
+6. Point the application to the target.
+
+**Do not change the order.** If you stop the replicator while the source still takes writes, the last changes are lost. If you stop it before `verify`, `verify` waits forever or leaves the last changes unchecked.
+
+**After the switch, do not start the replicator for this database again**: it would write old data over new data. To prevent this, take the `readWrite` role on the target database away from the user of the replicator. Do not delete the checkpoint: without it, the command of the first run, or `START_TS` in the environment, repeats all changes since `START_TS` over the new data.
+
+## Exit codes and recovery
+
+| Code | `mongo-replicator` | `mongo-replicator verify` |
+|---|---|---|
+| `0` | stopped by Ctrl+C or `kill` | no defects found; see [what this does not prove](#verification) |
+| `1` | permanent error, or no connection at the start | defects, an error, or stopped before there was a result |
+| `2` | wrong options, URI or password input; a log or state directory problem; exit by Ctrl+\\ | the same, or the verification cannot start: no `--since`, a position of another verification, or another `verify` is running |
+| `130` | Ctrl+C or `kill` at the password prompt | the same |
+
+On a permanent error the last ERROR line says what to do; for `verify`, its field `hint`. More about some messages:
+
+| Message | Cause | What to do |
+|---|---|---|
+| `replication failed, retrying` | the process keeps running and tries again every 5 seconds | read the error (field `e` in JSON) and fix its cause; for `E11000` see [Unique indexes](#unique-indexes), for `Document failed validation` [Not supported](#not-supported) |
+| `no checkpoint and no start-ts: unknown where to start reading` | first run without `--start-ts`; a wrong `--dst-db`; or the checkpoint is lost | check `--dst-db`. If it is right, set `--start-ts` only if no replicator has been started with a start time since the dump was restored. Otherwise [new full load](#quick-start), but not after the switch |
+| `the resume point fell out of the source oplog` | the replicator was stopped or behind for longer than the oplog window | new full load, but not after the switch |
+| `checkpoint belongs to another pair of databases` | the target database was loaded from another `--db`, or its checkpoint came with a dump of another target database | check `--db` and `--dst-db`: with a typo, this is the database of another replication. Only if both are right, do a [new full load](#quick-start) |
+| `target database lease is held` | another replicator uses this target database, or its lease has not ended yet | stop the other one, or [wait](#several-processes) |
+| `target database lease is lost` | another process took the database, or the checkpoint was deleted | make sure that only one replicator runs for this database, then start it again without `--start-ts` and `START_TS`. For `no checkpoint and no start-ts` after that, see its row |
+| `collection <ns> dropped on the source, not applied on the target` | a collection was dropped or moved to another database, or the whole database was dropped | see [After a stop on drop](#after-a-stop-on-drop) |
+| `database <db> dropped on the source, not applied on the target`, `change stream invalidated (dropDatabase)` | the source database was dropped; the target may have the last copy of the data | do not delete anything on the target. Only if the database was created again, new full load |
+
+## Limitations
+
+The first two **lose data without an error**. From `START_TS` until the [switch](#switching-to-the-target), do not rename or drop collections on the source, even when the lag is `0s`. A drop also [stops the replicator](#deletions), and `--apply-drop` allows it only once per run. No `$out` or `mapReduce` in the mode `replace` may run from `START_TS` until the dump is finished; later they can only [remove options](#not-supported).
+
+- **(a) Update before a rename or a drop.** For an update, the replicator reads the current document from the source a moment later. If the collection was renamed or dropped in between, the document is not found and the update is skipped without a message. The target keeps the old version of the document. After a drop this matters only if you keep the collection on the target. If a rename cannot wait until the switch, do a new full load after it.
+- **(b) Rename, or drop and recreate, between `START_TS` and the end of the dump.** The dump already has the final collection. The replicator then repeats the rename and replaces this collection with one that has only the documents changed in that period. **All other documents are lost**, and `verify` does not notice it, because these documents have not changed. With drop and recreate, the replicator stops at the drop. The loss happens if you allow that drop with `--apply-drop`. A `$out` or such a `mapReduce` that started before `START_TS` and finished after it loses documents in the same way: its last step is a rename. So does a start with an old `START_TS` after a rename.
+- **Documents close to 16 MB.** If a change of one is larger, the source cannot return it, and the replicator exits. Do a new full load with `--start-ts` after this change.
+- **Moving a collection between databases** is not supported. Out of the source database it looks like a drop; into it, the target gets a copy.
+
+If (a) or (b) has happened, do a [new full load](#quick-start).
+
+### Deletions
+
+When a collection or the whole database is dropped on the source, the replicator does not apply this and exits with code `1`. Everything before the drop is already on the target, except that the last updates of this collection can be missing, see [(a)](#limitations). A restart with the same options stops at the same place.
+
+The drop of a view, of a temporary collection from `$out`, or of a collection that is not on the target does not stop the replicator.
+
+For `$out` you can ignore the warning `collection created without the source options, check it manually` only if the output collection has no [options](#not-supported).
+
+### After a stop on drop
+
+**First check on the source whether the whole database was dropped.** Then too the replicator stops at the first collection, and the message names only this one. Do not use `--apply-drop` and do not delete anything on the target: it may have the last copy of the data.
+
+**If the collection was dropped between `START_TS` and the end of the dump, do not use `--apply-drop`.** If it was recreated, the drop deletes the restored documents, see [(b)](#limitations). Do a new full load. **Never use it after the switch either**: it deletes the collection on the target too.
+
+Otherwise, if the drop is expected, add `--apply-drop` to your usual command, without `--start-ts` and `START_TS`. If this ends with `no checkpoint and no start-ts`, no checkpoint was saved before the drop: do a new full load.
 
 ```sh
-mongodump --uri "$SRC_URI" --db marketplace --excludeCollection _replicator_checkpoint --out dump/
+./bin/mongo-replicator --db shop --dst-db shop_new --log-file shop.log --apply-drop 'shop.old_orders'
 ```
 
-или исключите её при восстановлении (`mongorestore --nsExclude 'marketplace._replicator_checkpoint'`). Иначе на цель попадёт чужой чекпойнт: при совпадении имён баз репликатор примет его за свой и проигнорирует `--start-ts`. Дальше — как повезёт с токеном: либо выход с кодом `1` с вводящей в заблуждение ошибкой «точка возобновления выпала из oplog источника», либо (токен простоя, сохранённый без событий) поток **молча** стартует со времени чужого токена — если оно позже начала дампа, события между ними пропускаются и цель расходится с источником без ошибки. Перед первым запуском убедитесь, что на цели чекпойнта нет: `db.getSiblingDB("marketplace")._replicator_checkpoint.countDocuments()` — `0`. То же исключение — для резервных копий базы цели, если из них будут заливать другую цель.
+- Use the **source** name, `<db>.<collection>`, even if `--dst-db` is different. Keep the single quotes: a name can contain `;` or other characters that the shell would run. Write a `'` in the name as `'\''`.
+- The permission works once per run: a second drop of the same collection stops the replicator again.
+- **Remove `--apply-drop` and `APPLY_DROP` after the drop is applied** (message `drop applied because of --apply-drop`, `DDL` line in the panel). They work again after every restart, and a later drop would delete the data without a stop.
 
-Записи в `_replicator_checkpoint` на источнике в поток не попадают: поток всегда отсекает служебную коллекцию. Переименование на источнике коллекции **в** служебное имя или **из** него — перманентная ошибка: выход с кодом `1` (`ErrReservedCollection`, `rename в служебную коллекцию _replicator_checkpoint или из неё`). Чекпойнт стоит перед этим событием, рестарт снова упрётся в него: переименуйте коллекцию на источнике в другое имя и сделайте новую полную заливку.
+### Unique indexes
 
-### Пароли
+After the first start, a restart or an error, the replicator repeats changes that are already on the target. For a short time a document can go back to an older version and, with a unique index, conflict with another document. The replicator then repeats `replication failed, retrying` with `E11000` forever.
 
-Имя пользователя указывается в URI, пароль — нет. Если в URI есть пользователь, но нет пароля (`mongodb://repl@host/...`, пустой `repl:@host` — то же самое), он запрашивается в терминале без эха: `Пароль repl@src1:27017 (источник): `, затем так же для цели. Запросы независимые: даже при одинаковом пользователе на обоих кластерах пароль спрашивается дважды. Оба запроса — сразу при старте, до подключения, и только после разбора обоих URI: ошибка в `--dst` видна до ввода пароля источника. Пустой ввод или Ctrl+D — выход с кодом `2`, Ctrl+C — выход с кодом `130`, эхо терминала при этом восстанавливается.
+Fix it by hand: **drop this index on the target**. Its name is in the error, and the replicator continues by itself. When the lag is close to zero, create the index again as it is on the source, if the source still has it. Until then `verify` reports a schema mismatch.
 
-URI без пользователя (локальный compose, `make run`) и `authMechanism=MONGODB-X509` / `MONGODB-OIDC` пароля не требуют — запроса нет.
+**Do not delete the conflicting document**: if it does not change on the source again, it is lost, and `verify` does not notice it. If the error begins with `createIndexes`, there is no index to drop: do a [new full load](#quick-start).
 
-Запрос возможен, только если и stdin, и stderr — терминал (приглашение пишется в stderr): с `2>log` пароль не спрашивается. Запуск без терминала (`nohup`, будущий сервис): передайте URI **с паролем** через окружение — оно не видно в `ps` и не попадает в историю шелла:
+### Not supported
 
-```sh
-read -rs SRC_URI && export SRC_URI   # вставить mongodb://repl:секрет@src1:27017/?replicaSet=rs8&authSource=admin
-read -rs DST_URI && export DST_URI
-nohup ./bin/mongo-replicator --db marketplace --log-file /var/log/repl/marketplace.log \
-    >/dev/null 2>>replicator.stderr &
-```
+These changes are skipped with a warning, except for time series and stored functions. Those made before the dump are already in the dump. Repeat the others on the target by hand in step 4 of the [switch](#switching-to-the-target) (**some cannot wait**, see the first item). `collMod` needs the role `dbAdmin` there.
 
-stdout не нужен — JSON уже пишется в файл. stderr сохраняется отдельно: туда идут ошибки опций и открытия файла лога, подсказка про пароль без терминала, ошибки записи лога и паника.
-
-Или `.env` с URI с паролем (в одинарных кавычках) и правами `0600` (`chmod 600 cmd/mongo-replicator/.env`). `export SRC_URI=mongodb://repl:секрет@...` прямо в командной строке пароль в историю шелла пишет — используйте `read -rs`. Без терминала и без пароля в URI — выход с кодом `2` с подсказкой про `SRC_URI`/`DST_URI`.
-
-URI с паролем во флаге `--src`/`--dst` работает, но в лог пишется WARN `пароль передан в --src/--dst` (поле `cluster`): командная строка остаётся в истории шелла и видна всем пользователям машины в `ps`. URI с паролем из `SRC_URI`/`DST_URI` — без WARN.
-
-`authMechanism=SCRAM-SHA-1`/`SCRAM-SHA-256` в URI без пароля не поддерживается: драйвер отвергает такой URI до запроса пароля, выход с кодом `2` с подсказкой. Уберите `authMechanism` — механизм по умолчанию сам выберет SCRAM. Для `PLAIN` (LDAP) и `MONGODB-AWS` пароль в терминале не запрашивается: передайте URI с паролем через `SRC_URI`/`DST_URI`. `GSSAPI` (Kerberos) не поддерживается: драйвер собран без тега `gssapi`.
-
-Неверный пароль — выход с кодом `1` при подключении, в логе ERROR `не удалось подключиться` с `hint: проверьте пользователя и пароль`.
-
-### Права
-
-| Источник | Цель |
-|---|---|
-| `read` на `--db` (`find` + `changeStream`) | `readWrite` на `--dst-db` |
-
-`readWrite` включает всё нужное на цели: запись, DDL, `listCollections` (проверка перед `drop`) и `drop` коллекции по `--apply-drop`. Право `dropDatabase` не нужно: `dropDatabase` не применяется.
-
-Чекпойнт и аренда процесса — в коллекции `_replicator_checkpoint` самой базы цели (см. [«Чекпойнт»](#чекпойнт)), поэтому других прав на цели не нужно: каждому процессу — `readWrite` на свою `--dst-db`. Коллекцию заранее создавать не нужно: она и документ чекпойнта создаются автоматически при захвате аренды на старте.
-
-### Проверка перед запуском
-
-В mongosh под пользователем репликатора. `mongosh "$SRC_URI"` с URI без пароля сам спросит пароль.
-
-Источник — поток по базе открывается (`null` без ошибки — права есть, код 13 — нет):
-
-```js
-const cs = db.getSiblingDB("marketplace").watch([], {showExpandedEvents: true});
-cs.tryNext();
-cs.close();
-```
-
-Источник — `--start-ts` ещё в окне oplog (`null` без ошибки — в окне, код 286 `ChangeStreamHistoryLost` — выпал, нужна более свежая заливка):
-
-```js
-const cs = db.getSiblingDB("marketplace").watch([], {startAtOperationTime: Timestamp({t: 1791900000, i: 0})});
-cs.tryNext();
-cs.close();
-```
-
-Цель — запись в базу цели (`--dst-db`) с `w: "majority"`:
-
-```js
-const d = db.getSiblingDB("marketplace_v2");
-d.replicator_probe.insertOne({_id: 1}, {writeConcern: {w: "majority"}});
-d.replicator_probe.drop();
-```
-
-### Локальная проверка
-
-```sh
-make docker-volumes   # один раз: тома go-build-cache и go-lint-cache
-make run              # mongo-src (8.0, rs8) + mongo-dst (8.0, rsdst) и репликатор с --db test и --start-ts = сейчас (поднимается и toxiproxy — для тестов, не используется)
-```
-
-Запуск против локальных mongo — только через `make run`: в rs-конфиге члены записаны как `mongo-src`/`mongo-dst`, с хоста эти имена не резолвятся.
-
-`make run` идёт в терминале, поэтому показывает [панель статуса](#панель-статуса): `--log-level debug` из `Makefile` в консоли не действует (над панелью — только WARN и выше), и при старте печатается WARN `полный лог не пишется: добавьте --log-file`. Для построчного DEBUG-лога добавьте `--progress plain` к команде цели `run` в `Makefile`.
-
-`make test-integration` удаляет только базы `it_*`: чекпойнт базы `test` от `make run` (`test._replicator_checkpoint` на `mongo-dst`) остаётся, и следующий `make run` продолжит с него. Чтобы начать с чистого листа — `make down`. Каталог состояния `make run` — внутри контейнера, который удаляется после выхода: накопленный трафик каждый запуск начинается с нуля.
-
-### Разработка
-
-Пакеты модуля `github.com/sergey-frv/mongo-replicator`:
-
-```
-cmd/mongo-replicator/   CLI: опции, учётные данные и запрос пароля, лог, маскирование секретов, подсказки, запуск
-cmd/panel-demo/         демо панели статуса на мок-данных, без кластеров
-internal/replicator/    ядро: поток изменений, запись на цель, DDL, чекпойнт, аренда, статус
-internal/statefile/     файл состояния на машине: путь, чтение и запись, сводка
-internal/traffic/       счётчики трафика клиентов
-internal/panel/         панель статуса в терминале
-internal/verify/        сверка цели с источником (mongo-replicator verify)
-deploy/rehearsal/       стенд репетиции: цель mongo:4.4 в Docker, скрипты пользователя и копии схемы
-```
-
-```sh
-make test               # юнит-тесты, mongo не нужна
-make test-integration   # интеграционные тесты против mongo-src и mongo-dst (и через toxiproxy), строго последовательно (-p 1): тесты делят кластеры, а тесты аренды чувствительны ко времени
-make lint               # golangci-lint
-make panel-demo         # bin/mongo-replicator-panel — демо панели статуса (см. «Панель статуса»)
-make test-copy-schema   # copy-schema.js стенда репетиции на mongo-src → mongo-dst и verify --schema-only
-make down               # остановить контейнеры и удалить их тома
-```
-
-Интеграционные тесты берут кластеры из `IT_SRC_URI`/`IT_DST_URI` (заданы только в сервисе `app` в `docker-compose.yml`) и удаляют базы `it_*` на обоих кластерах (на цели — вместе с их чекпойнтами). Отдельные переменные нужны, чтобы тесты не ушли на рабочие кластеры из `SRC_URI`/`DST_URI` загруженного `.env`. Запускайте их через `make test-integration`.
-
-Сетевые тесты (`TestIntegrationNet*`) идут к кластерам через [Toxiproxy](https://github.com/Shopify/toxiproxy): обрыв связи с источником и с целью, «зависание» (соединение есть, ответов нет), удержание аренды при зависшей цели, учёт трафика после обрыва. `make test-integration` поднимает сервис `toxiproxy` сам: прокси `src` (`toxiproxy:27001` → `mongo-src`) и `dst` (`toxiproxy:27002` → `mongo-dst`) создаются в начале прогона через API (`IT_PROXY_API`), тесты подключаются по `IT_SRC_PROXY_URI`/`IT_DST_PROXY_URI` с `directConnection=true` — без него драйвер найдёт узлы по адресам из конфигурации replica set и пойдёт мимо прокси. Без `IT_PROXY_API` сетевые тесты пропускаются. Версия Toxiproxy — 2.12.0: 2.13.0 требует Go 1.27.
-
-## Несколько процессов
-
-Одна база — один процесс. Несколько баз реплицируются в один целевой кластер параллельно — по процессу на базу (`--db`, `--dst-db`), каждый со своим чекпойнтом в своей базе цели, своим файлом состояния и своим файлом лога, например в отдельных окнах `tmux`:
-
-```sh
-./bin/mongo-replicator --db marketplace --log-file /var/log/repl/marketplace.log
-./bin/mongo-replicator --db billing --log-file /var/log/repl/billing.log
-```
-
-Документ чекпойнта в базе цели — одновременно **аренда**: при старте процесс записывает в него себя (`owner` — `hostname:pid:<8 случайных hex>`) и срок `lease_until` — время сервера цели + 60 с, затем продлевает аренду каждые 10 с. Продление идёт в своей горутине: долгая операция (сборка индекса `createIndexes` на большой коллекции) его не задерживает. Срок считается по часам сервера цели, часы машин с репликаторами не участвуют. При выходе (SIGINT/SIGTERM, перманентная ошибка) аренда снимается сразу; по `SIGQUIT` (Ctrl+\\ в панели, `kill -QUIT`) и `kill -9` не снимается — база цели освободится по её истечении; не удалось — WARN `аренда не снята: база цели освободится по её истечении`.
-
-- **Второй процесс на ту же базу цели** не стартует: выход с кодом `1`, ERROR `аренда базы цели занята: базу <dst-db> уже реплицирует <owner>, аренда до <время>` (`ErrLeaseHeld`). Если тот процесс упал (`kill -9`, OOM, падение машины) — аренда истечёт сама, новый процесс стартует не позже чем через 60 с.
-- **Аренду забрали** — процесс не продлевал её дольше срока (например, машина стояла на паузе) и базу захватил другой: при следующем продлении или сохранении чекпойнта выход с кодом `1`, ERROR `аренда базы цели потеряна` (`ErrLeaseLost`). Проверьте, не запущены ли два репликатора на одну базу.
-- **Потеря связи с целью**: продление повторяется каждые 10 с (WARN `продление аренды не удалось, повтор`); если успешного продления нет дольше 40 с (2/3 срока), процесс сам прекращает запись и уходит в обычный повтор (WARN `ошибка репликации, повтор`: `аренда не продлевается и скоро истечёт`) — раньше, чем аренда истечёт и её сможет захватить другой процесс. Когда связь восстановится, процесс захватит аренду заново и продолжит с чекпойнта. Тот же срок проверяется перед каждой записью на цель (пачка коллекции, DDL): процесс, простоявший дольше аренды (`SIGSTOP`, миграция ВМ) до этой проверки, не пишет на цель поверх процесса, успевшего её захватить.
-
-Остаточный риск: аренду проверяет процесс, а не сервер цели при записи, поэтому одна запоздавшая операция возможна. Уже отправленная на сервер операция (например, пачка записи) может выполниться и после остановки процесса на клиенте; процесс, приостановленный дольше срока аренды между проверкой и отправкой, после возобновления отправит одну операцию, прежде чем заметит потерю аренды. Аренда не даёт двум процессам работать одновременно, но такую запоздавшую запись не отменяет. Не приостанавливайте репликатор дольше чем на 40 с — останавливайте его.
-
-Чекпойнты всех баз целевого кластера — на цели, под пользователем с правами на все эти базы:
-
-```js
-db.adminCommand({listDatabases: 1, nameOnly: true}).databases.forEach(d => {
-    const c = db.getSiblingDB(d.name)._replicator_checkpoint.findOne({}, {token: 0});
-    if (c) printjson(c);
-});
-```
-
-Поля — см. [«Чекпойнт»](#чекпойнт); работает сейчас — `lease_until` в будущем. Документ без `token` — процесс запущен, но ещё не сохранил позицию; с `lease_until` в прошлом — процесс упал до первого сохранения: документ остаётся до следующего запуска на эту базу (или удалите его вручную). Процессы одной машины и их трафик видны и без цели — в файлах состояния (см. [«Состояние на машине»](#состояние-на-машине)).
-
-## Гарантии
-
-- at-least-once: после сбоя поток продолжается с последнего сохранённого resume token, события после него читаются повторно;
-- операции идемпотентны: insert/update/replace применяются как replace-upsert полного документа по `_id`, delete — по `_id`; повторное применение даёт то же итоговое состояние. DDL «уже есть» / «уже нет» при повторе игнорируется;
-- чекпойнт хранится на цели (`<dst-db>._replicator_checkpoint`) и двигается только после успешной записи данных; клиент цели работает с `w:majority`, чтобы чекпойнт не обогнал данные при failover, а сам чекпойнт читается только с primary, даже если в `--dst` задан `readPreference` (устаревший токен с отстающей secondary повторил бы rename поверх применённого состояния);
-- после DDL чекпойнт сохраняется сразу, чтобы rename/drop не повторялись после рестарта; при остановке на `drop`/`dropDatabase` всё до удаления уже на цели, а чекпойнт стоит перед удалением;
-- любая ошибка, кроме перманентных (см. коды выхода), — повтор через 5 с без выхода. Так переживаются сеть и failover, но так же бесконечно повторяются и постоянные ошибки (цель не приняла документ или DDL): чекпойнт стоит перед проблемным событием, в логе каждые 5 с WARN `ошибка репликации, повтор`. После исправления цели репликация продолжается сама;
-- зависшая сеть к источнику (соединение есть, ответов нет) замечается не сразу: драйвер признаёт узел недоступным после таймаутов heartbeat — с умолчаниями (`connectTimeoutMS` 30 с, `heartbeatFrequencyMS` 10 с) по оценке до ~80 с (в тестах с `connectTimeoutMS=2000&heartbeatFrequencyMS=500` — ~6 с). До этого нет ни WARN `ошибка репликации, повтор`, ни `прогресс`. Быстрее — меньшие `connectTimeoutMS`/`heartbeatFrequencyMS` в URI `--src`. Зависшая цель ограничена арендой: самоостановка через 40 с (см. [«Несколько процессов»](#несколько-процессов)).
-
-Лог пишется в консоль и, с `--log-file`, в файл (см. [«Логи»](#логи)); в терминале консоль по умолчанию заменяет панель статуса (см. [«Панель статуса»](#панель-статуса)). Раз в 10 с — INFO `прогресс` (см. [«Мониторинг лага»](#мониторинг-лага)), раз в минуту — INFO `трафик на машине`, при выходе — INFO `трафик` (см. [«Трафик»](#трафик)); применённый DDL — INFO `DDL применён` (`op`, `ns`, `to` — namespace источника; при `--dst-db` ещё `dst` — `ns` на цели, для rename новая коллекция на цели — `<dst-db>.<коллекция из to>`), `drop` по `--apply-drop` — INFO `drop применён по --apply-drop`; пропущенные события — WARN, кроме `update`, документа которого на источнике к моменту чтения уже нет: он пропускается без записи в лог (см. [«Ограничения»](#ограничения), (a)).
-
-Коды выхода:
-
-| Код | Причина |
-|---|---|
-| `0` | остановка по SIGINT/SIGTERM (незаписанный хвост будет перечитан при следующем запуске); `--help` |
-| `1` | точка возобновления выпала из oplog источника (нужна новая полная заливка цели); нет ни чекпойнта, ни `--start-ts`; чекпойнт базы цели записан для другой базы источника (`ErrDBMismatch`); базу цели уже реплицирует другой процесс (`ErrLeaseHeld`) или аренду забрали во время работы (`ErrLeaseLost`, см. [«Несколько процессов»](#несколько-процессов)); на источнике удалена коллекция, которая есть на цели, или база (`*DropError`, см. [«Удаления»](#удаления)); событие другой базы в потоке (`ErrForeignNamespace`, баг); на цели есть база с именем `--dst-db` в другом регистре (сервер отвергает запись, код 13297); поток закрыт событием `invalidate` (`ErrStreamInvalidated`); на источнике коллекция переименована в служебное имя `_replicator_checkpoint` или из него (`ErrReservedCollection`, см. [«Чекпойнт»](#чекпойнт)); событие изменения больше 16 МБ (код 10334, см. [«Ограничения»](#ограничения)); кластер недоступен (`Ping` за 10 с) или неверный пароль |
-| `2` | ошибка опций, в т.ч. не задана `--db`, некорректное имя базы в `--db`/`--dst-db`, некорректный `--apply-drop`, некорректный уровень лога, некорректный `--progress` (в т.ч. пустой `PROGRESS=`), некорректный `NO_CLEAR`, `--log-file-level` без `--log-file`, не удалось открыть файл `--log-file` (нет каталога или прав), не удалось создать каталог `--state-dir`; некорректный URI (в т.ч. ошибка DNS для `mongodb+srv`), нет пароля и нет терминала, пустой ввод или Ctrl+D при запросе пароля — всё до подключения; дамп горутин по `SIGQUIT` (Ctrl+\\ в панели, `kill -QUIT`) — рантайм Go выходит сразу, аренда не снимается |
-| `130` | Ctrl+C или SIGTERM во время запроса пароля (и у `verify`) |
-
-Перманентные ошибки не повторяются: в лог пишется ERROR с подсказкой оператору, затем выход с кодом `1`.
-
-### Восстановление
-
-- **Выпадение из oplog** — новая полная заливка цели, удаление чекпойнта, запуск с новым `--start-ts` (см. [«Чекпойнт»](#чекпойнт)).
-- **`ErrDBMismatch`** (`чекпойнт записан для другой пары баз`, в тексте — обе пары): чекпойнт базы `--dst-db` записан для другой базы источника. Если `--db` перепутана — запустите с прежней, чекпойнт подхватится. Если базу источника нужно сменить: остановите процесс, удалите `<dst-db>._replicator_checkpoint` (или всю базу цели, см. [«Чекпойнт»](#чекпойнт)), залейте нужную базу на цель заново и запустите с новыми опциями и новым `--start-ts` до начала дампа.
-- **`ErrLeaseHeld`**, **`ErrLeaseLost`** — см. [«Несколько процессов»](#несколько-процессов).
-- **Остановка на `drop` коллекции** — см. [«После остановки на drop»](#после-остановки-на-drop).
-- **Остановка на `dropDatabase`** (`на источнике удалена база ...`): на цели данные остались, всё до удаления применено. Продолжить старый поток нельзя ни с какими опциями. Когда база на источнике создана заново: удалите чекпойнт, залейте базу на цель и запустите с новым `--start-ts`.
-- **`ErrStreamInvalidated`** (`поток инвалидирован`): поток закрыт сервером; в штатном порядке событий до него не доходит — репликатор останавливается раньше, на `dropDatabase`. Восстановление — как после `dropDatabase`.
-- **`ErrReservedCollection`** (`rename в служебную коллекцию _replicator_checkpoint или из неё`): переименуйте коллекцию на источнике в другое имя и сделайте новую полную заливку (см. [«Чекпойнт»](#чекпойнт)).
-
-## Логи
-
-Два приёмника с независимыми уровнями:
-
-- **консоль** (stdout, `--log-level`): если stdout — терминал, цветной текст со временем, а при панели статуса — только WARN и выше над ней (см. [«Панель статуса»](#панель-статуса)); при перенаправлении (`>file`, `| jq`) — JSON;
-- **файл** (`--log-file`, `--log-file-level`): всегда JSON, по строке на событие, дозапись (`O_APPEND`); файл создаётся с правами `0640`, каталог — нет.
-
-Поля JSON: `m` — сообщение, `e` — ошибка, `l` — уровень, `t` — время (RFC3339), остальные — по событию.
-
-При старте первой строкой пишется INFO `лог` с настройками приёмников — по ней в файле видна граница запусков. В терминале она выглядит так, в файле — та же строка JSON-ом:
-
-```
-2026-10-14T16:00:00+06:00 INF лог console=info/text file=/var/log/repl/marketplace.log file_level=info
-```
-
-Без `--log-file` — пустой `file` (в терминале `file=`, в JSON `"file":""`), без `file_level`. Строки уровня INFO при старте (`лог`, `revision`) попадают только в приёмники с уровнем `info` и ниже: при `--log-level warn` в консоли их нет.
-
-Уровни раздельные: при разборе проблемы удобно оставить консоль на `info`, а DEBUG писать только в файл:
-
-```sh
-./bin/mongo-replicator --db marketplace \
-    --log-file /var/log/repl/marketplace.log --log-file-level debug
-```
-
-Запись без буфера: при выходе по сигналу или ошибке ничего не теряется.
-
-Ротация не встроена — внешний `logrotate` с `copytruncate`, например `/etc/logrotate.d/mongo-replicator`:
-
-```
-/var/log/repl/*.log {
-    daily
-    rotate 14
-    compress
-    delaycompress
-    missingok
-    notifempty
-    copytruncate
-}
-```
-
-`copytruncate` копирует файл и обрезает исходный, а репликатор продолжает писать в тот же дескриптор; благодаря `O_APPEND` запись идёт с начала обрезанного файла, без «дыры» из нулевых байтов. Строки, записанные между копированием и обрезкой, теряются — обычно это одна-две строки.
-
-## Панель статуса
-
-В терминале — панель, как у `docker build`: под строками запуска (экран перед ней очищается, см. ниже), обновляется раз в секунду; строки лога печатаются над ней и сдвигают её вниз:
-
-```
-● работает  marketplace → marketplace_v2   с запуска 25м0с
-── репликация ──────────────────────────────────────────────────────
-  лаг        0с             применено до 19:37:18
-  скорость   19/с           ▏▆█▆██▆███▆█▆██▆▆█▆█▆▕ 5–25/с
-  применено  1 727 851      пачка 19:37:18: 1 (ins 1) в OrderEvents
-  DDL        11:40:02       createIndexes marketplace.OrderItems (slug_1)
-── трафик ──────────────────────────────────────────────────────────
-  источник   ↓ 4.1 KiB/с    ▏▆▆█▆▆▆█▆▆█▆▆▆█▆▆▆█▆▆▕ всего ↓ 881 MiB ↑ 2.7 MiB
-  цель       ↑ 3.8 KiB/с    ▏▅▅█▅▅▅█▅▅█▅▅▅█▅▅▅█▅▅▕ всего ↑ 278 MiB ↓ 36.3 MiB
-  машина     процессов 1, активно 1 · на 19:36  всего ↓ 881 MiB ↑ 277.9 MiB
-```
-
-Во время догона шапка — `◐ догоняет`, а в строке лага вместо «применено до» — полоса, доля пройденного и оценка, когда лаг дойдёт до нуля:
-
-```
-◐ догоняет  marketplace → marketplace_v2   с запуска 3м10с
-── репликация ──────────────────────────────────────────────────────
-  лаг        1д4ч           ███████████░░░░░░░░░ 58% · ~1м0с до 0
-```
-
-| Строка | |
-|---|---|
-| шапка | состояние, базы, время работы процесса. Состояние: `◌ запуск` (тусклым), `● работает` (зелёным), `◐ догоняет` (жёлтым — работает и идёт догон), `↻ повтор N` (жёлтым), `✗ остановлен` (с ошибкой — красным, иначе тусклым) |
-| `лаг` | отставание от источника: до 10 с — зелёным, до минуты — жёлтым, дальше — красным; затем время применённой позиции. `неизвестен` — пока нет чекпойнта или не удался `ping` источника |
-| `скорость` | операций в секунду за последний интервал `прогресс` (10 с), график за минуту и его диапазон; от 10/с — целые с разделителем тысяч (`12 000/с`), ниже — с одним знаком (`0.4/с`) |
-| `применено` | операций с запуска; последняя пачка: время, число операций по видам (`ins`, `upd`, `rep`, `del`) и коллекции (до трёх, дальше — «и ещё N») |
-| `DDL` | последнее DDL-событие (namespace источника), в том числе пропущенное (с пометкой); нет строки — DDL ещё не было |
-| `источник`, `цель` | трафик процесса: скорость основного направления (источник ↓, цель ↑) за последнюю секунду, её график за минуту, всего получено ↓ и отправлено ↑ с начала процесса; `—` — замера ещё нет |
-| `машина` | последняя сводка трафика по файлам состояния машины (раз в минуту): процессов (файлов), из них активных, время сводки, всего ↓ с источников и ↑ на цели; нет строки — сводки ещё не было (см. [«Состояние на машине»](#состояние-на-машине)) |
-| `ошибка` | последняя ошибка (при повторе или остановке) — отдельной строкой красным |
-
-Графики — за последнюю минуту, колонка — 3 секунды, высота столбика — относительно наибольшей из последних 5 колонок (15 с): после всплеска (догона) график сразу различим, а старые более высокие столбики упираются в верх; если последние 15 с нулевые, масштаб — по всей минуте, и провал виден на фоне прежних столбиков — так бывает у графика скорости (повтор, остановка); в трафике есть и служебный опрос серверов, он редко падает до нуля, и при повторе дольше 15 с графики трафика масштабируются по нему, а прежние столбики упираются в верх; диапазон справа — настоящий за минуту. Скорость — голубым, источник — зелёным, цель — фиолетовым. Полоса догона появляется, когда лаг в работе доходит до минуты, и пропадает, когда он падает ниже 10 с (между ними режим не переключается, полоса не мигает); доля — от наибольшего лага с начала догона, округляется вниз и, пока идёт догон, не больше 99% (на хвосте, при лаге в секунды, — 99%; конец догона — исчезновение полосы), оценка — по снижению лага за последние 30 с; пока лаг с начала догона не изменился (он обновляется раз в 10 с), оценки нет — только доля; `лаг не снижается` — если лаг растёт, не менялся дольше 30 с или оценка больше 99 дней. При повторе и остановке полосы нет — только лаг. Цвета — базовые 16 цветов терминала, оттенок задаёт его тема; с `NO_COLOR` блоки различимы по заголовкам, рамкам и колонкам. В узком окне графики и полоса пропадают целиком, а хвосты строк усекаются с `…`.
-
-Режим — `--progress` (`PROGRESS`):
-
-- `auto` (по умолчанию) — панель, если stdout — терминал и `TERM` не `dumb`; иначе (`>file`, `| jq`, `nohup`, `TERM=dumb`) — `plain`;
-- `tty` — панель, даже если stdout не терминал (шириной 80 колонок; управляющие последовательности попадут в вывод, консольный лог — только WARN и выше);
-- `plain` — построчный лог, как описано в [«Логи»](#логи).
-
-С панелью над ней печатаются только WARN и ERROR (и только если `--log-level` их пропускает); INFO (`прогресс`, `DDL применён`, `трафик на машине`) в консоль не идёт — его заменяет панель — и пишется только в `--log-file`. Поэтому с панелью запускайте с `--log-file`: без него при старте WARN `полный лог не пишется: добавьте --log-file`. Строки над панелью уходят в историю терминала — смотрите их прокруткой терминала или `tmux`; полноэкранного режима у панели нет. Строки до старта панели (`лог`, `revision`) и итог при выходе (`остановлен по сигналу`, ERROR с подсказкой, `трафик`) печатаются обычным логом: финальная панель остаётся на экране, итог — под ней.
-
-Перед панелью экран очищается — до первой строки лога, поэтому строки запуска (`revision`, предупреждения, запрос пароля, `файл состояния`) печатаются уже на чистом экране над панелью; стираются только прежние команды терминала. Попадут ли стёртые строки в историю прокрутки, зависит от терминала (`tmux`, VTE — да; xterm, urxvt — нет); полный лог — в `--log-file`. Не очищать — `--no-clear` (`NO_CLEAR=true`).
-
-Панель читает клавиатуру: терминал на время панели переводится в raw-режим, набранное и Enter не отображаются и не сбивают кадр. Ввод — stdin, если он терминал, иначе `/dev/tty` (запуск с `< /dev/null`); при запуске в фоне (`&`) панель клавиатуру не читает. Клавиши:
-
-- **Ctrl+C** — остановка, как по SIGINT без панели: пачка дописывается, аренда снимается, код выхода `0` (см. [«Гарантии»](#гарантии)); на русской раскладке в kitty-совместимых терминалах (kitty, ghostty, wezterm, foot) тоже;
-- **Ctrl+Z** — приостановка; продолжать только `fg`: `bg` не работает — возврат raw-режима из фоновой группы останавливает процесс на SIGTTOU. Без управления заданиями (контейнер `make run`, `ssh -t host cmd`, `script`), при унаследованном игнорировании SIGTSTP (`trap '' TSTP` в скрипте) и вне Linux Ctrl+Z игнорируется. Приостановка останавливает и репликацию: если пауза дольше аренды (60 с), базу может забрать другой процесс, и после `fg` процесс выйдет с `аренда базы цели потеряна` (см. [«Несколько процессов»](#несколько-процессов)). Для работы в фоне — `tmux` или `--progress plain`;
-- **Ctrl+\\** — дамп горутин (`SIGQUIT`): панель сначала завершается и восстанавливает терминал, дамп печатается в обычный терминал; процесс выходит сразу с кодом `2`, хвост не дописывается и аренда не снимается — новый процесс на эту базу стартует после её истечения (до 60 с);
-- прочий ввод игнорируется.
-
-Если панель зависла — `kill -INT <pid>` (остановка) или `kill -QUIT <pid>` (дамп) из другого терминала. Если процесс убит `SIGKILL`, упал паникой не в основной горутине или фатальной ошибкой рантайма Go, терминал остаётся в raw-режиме со скрытым курсором и расширенной клавиатурой: наберите вслепую `reset` и Enter (если Enter не срабатывает — Ctrl+J).
-
-Посмотреть панель без кластеров — демо на мок-данных:
-
-```sh
-make panel-demo && ./bin/mongo-replicator-panel
-```
-
-Сценарий: запуск (2 с), догон с лагом больше суток, с 30-й секунды — медленный хвост догона (лаг от 2 мин к 0 за 60 с: видны полоса, оценка и выход из догона; первые 30 с хвоста в окне оценки ещё быстрый догон, и оценка близка к нулю), ровный поток с 90-й секунды, повтор с ошибкой на 100–110-й секунде (к этому времени высокие точки догона ушли из графиков, и провал на них виден), DDL после 20-й секунды, WARN над панелью. Экран перед панелью демо очищает всегда. Панель, выбор ввода и клавиши — те же, что у `mongo-replicator`; Ctrl+C печатает итоговый кадр и строку `остановлен по сигналу; применено N (демо)`. Если stdout не терминал, демо выходит с кодом `2`.
-
-## Мониторинг лага
-
-Лог `прогресс` раз в 10 с:
-
-| Поле | Значение |
-|---|---|
-| `applied` | всего применено операций с запуска |
-| `rate` | операций/с за последний интервал |
-| `applied_at` | время применённой позиции (RFC3339, UTC) |
-| `lag` | лаг строкой (`1m5s`) |
-| `lag_sec` | лаг в секундах, число — для алертов по JSON-логу в файле (`--log-file`) |
-| `src_in` … `dst_out_bps` | трафик процесса, см. [«Трафик»](#трафик) |
-
-Лаг = текущее время кластера источника (`operationTime` ответа `ping`) минус время **применённой** позиции — токена последнего сохранённого чекпойнта. Чекпойнт двигается только после записи данных на цель с `w:majority`, значит всё до этой позиции уже на цели; прочитанные, но ещё не записанные события в лаг входят. Обе величины — время кластера источника, часы машины репликатора не участвуют.
-
-На простаивающем источнике лаг не растёт: поток отдаёт post-batch resume token, который двигается вместе с oplog источника (периодические no-op, записи в другие базы), и чекпойнт сохраняется с ним.
-
-Лог пишется и пока репликация застряла в повторах (WARN `ошибка репликации, повтор`): позиция стоит, `lag_sec` растёт — алерт по нему срабатывает. Поля `applied_at`, `lag`, `lag_sec` отсутствуют, пока на цели нет чекпойнта; `lag` и `lag_sec` — также если `ping` источника не удался (DEBUG с ошибкой — виден только при `--log-level debug` или `--log-file-level debug`; репликация не прерывается).
-
-`clusterTime` в чекпойнте на цели — то же время применённой позиции, поэтому лаг можно посчитать и без логов. В mongosh, подключённом к источнику:
-
-```js
-const dst = new Mongo("mongodb://user:pass@dst1:27017/?replicaSet=rsdst");
-const applied = dst.getDB("marketplace_v2")._replicator_checkpoint.findOne().clusterTime;   // --dst-db
-const now = db.adminCommand({ping: 1}).operationTime;
-now.t - applied.t;   // лаг, сек
-```
-
-## Трафик
-
-Каждый процесс считает байты, прошедшие через сокеты драйвера к источнику и к цели, — реальный сетевой трафик (уже после TLS и сжатия) для оценки стоимости и нагрузки на сеть.
-
-| | Что |
-|---|---|
-| считается | поток (`aggregate`, `getMore`) и `updateLookup`; запись на цель; чекпойнт и аренда; `ping`; heartbeat и RTT-мониторинг драйвера; аутентификация и TLS-рукопожатие |
-| не считается | заголовки TCP/IP и ретрансмиты; DNS (в т.ч. SRV для `mongodb+srv`); другие программы на машине; внутренняя репликация кластеров; в файле состояния — последние ≤10 с перед `kill -9` |
-
-Направления:
-
-| Поле | |
-|---|---|
-| `src_in` | получено от источника — основной объём: события потока с полными документами; для кластера источника это исходящий (egress) трафик |
-| `src_out` | отправлено источнику: запросы |
-| `dst_in` | получено от цели: ответы |
-| `dst_out` | отправлено на цель — основной объём записи: документы пачек |
-
-Где видно:
-
-- **лог процесса** — с начала процесса, после рестарта счётчики с нуля: в `прогресс` раз в 10 с — `src_in`, `src_out`, `dst_in`, `dst_out` (байты) и `src_in_bps` … `dst_out_bps` (средняя скорость за интервал, байт/с); при выходе — INFO `трафик` с четырьмя суммами и `uptime`;
-- **файл состояния** — по базе цели за все запуски на этой машине: `traffic.src_in` … `traffic.dst_out` (байты); обновляется раз в 10 с и при выходе (см. [«Состояние на машине»](#состояние-на-машине));
-- **сводка** — раз в минуту (первая — вскоре после старта) процесс суммирует все файлы каталога состояния: INFO `трафик на машине` (`processes` — файлов, `active` — из них обновлённых за последние 30 с, `src_in` … `dst_out` — суммы в байтах), в панели — строка `машина`. Трафик остановленных процессов входит в сводку, пока лежит их файл. Не удалась — WARN `сводка трафика на машине не получена`.
-
-Неточность накопления: после `kill -9` или падения машины теряется прирост с последней записи файла (≤10 с); то же — при выходе, когда цель недоступна: подтвердить аренду не удалось, владелец базы неизвестен, и последняя запись файла пропускается. Последняя запись — до снятия аренды: следующий процесс на эту базу читает файл уже с ней.
-
-Облако насчитает на несколько процентов больше: заголовки TCP/IP, ретрансмиты, DNS и трафик других программ сюда не входят.
-
-## Состояние на машине
-
-Накопленный трафик хранится не на цели, а в файлах на машине, где работает репликатор: учёт трафика нужен по машине, а потеря файла репликацию не ломает. Файл — по одному на процесс (базу цели и кластер цели).
-
-Каталог — `--state-dir` (`STATE_DIR`); по умолчанию `$XDG_STATE_HOME/mongo-replicator` (только если `XDG_STATE_HOME` — абсолютный путь), иначе `~/.local/state/mongo-replicator`. Каталог создаётся при старте (права `0750`); не удалось — выход с кодом `2` до подключения. Путь файла процесса — в INFO `файл состояния` (`file`) при старте.
-
-Сводка — сумма всех файлов каталога, поэтому с каталогом по умолчанию она фактически по пользователю: процессы другого пользователя той же машины пишут в свой `~/.local/state`. Чтобы сводка была по всем пользователям машины, дайте им общий `--state-dir` с общей группой — файлы создаются с правами `0640`:
-
-```sh
-sudo install -d -m 2770 -g repl /var/lib/mongo-replicator   # группа repl — все, кто запускает репликатор
-./bin/mongo-replicator --state-dir /var/lib/mongo-replicator --db marketplace
-```
-
-Имя файла — `<dst-db>.<8 hex>.json`, где `8 hex` — начало SHA-256 ключа кластера цели. Ключ считается по URI `--dst` как написан, без пользователя, пароля и параметров:
-
-- `mongodb+srv://Cluster0.example.net/...` — `srv:cluster0.example.net` (не разрешённые из SRV хосты: при `srvMaxHosts` это случайное подмножество);
-- `mongodb://dst2,dst1:27017/...` — хосты в нижнем регистре, порт `27017` по умолчанию, отсортированные: `dst1:27017,dst2:27017`.
-
-Тот же кластер с другим набором хостов в URI — другой файл. Формат:
-
-```json
-{"db": "marketplace", "dst_db": "marketplace_v2", "cluster": "dst1:27017,dst2:27017",
- "owner": "host:12345:1a2b3c4d", "started_at": "2026-10-15T09:00:00Z", "updated_at": "2026-10-15T12:01:30Z",
- "traffic": {"src_in": 3328599654, "src_out": 12582912, "dst_in": 41943040, "dst_out": 3113851289}}
-```
-
-`traffic` — накоплено за все запуски на этой машине; `owner` и `started_at` — последний запущенный процесс, перезаписываются при каждом старте; `updated_at` — последняя запись (по нему считается `active` в сводке); `cluster` — ключ кластера цели.
-
-- Файл читается один раз за процесс — после проверки пары баз чекпойнта: с неверным `--db` (`ErrDBMismatch`) он не трогается. Счёт продолжается от записанного в файле.
-- Затем файл записывается сразу, раз в 10 с и при выходе. Запись атомарная (временный файл и `rename`): после сбоя остаётся старое или новое содержимое. Ошибка записи — WARN `файл состояния не записан`, репликация продолжается.
-- Файл обновляется и в паузах цикла повторов (WARN `ошибка репликации, повтор`), пока аренда свежая (последнее продление или захват не старше 40 с): процесс остаётся единственным владельцем базы цели и в сводке остаётся активным. Без связи с целью дольше 40 с запись приостанавливается — аренду может забрать другой процесс с этой же машины и писать в тот же файл; после нового захвата следующая запись содержит всё накопленное.
-- При выходе файл записывается, только если аренда была за этим процессом: второй процесс на ту же базу, не получивший аренду (`ErrLeaseHeld`), файл не трогает.
-- Битый файл переносится в `<имя>.corrupt-<время UTC>`, файл другой пары баз или другого кластера — в `<имя>.mismatch-<время UTC>`, счёт начинается с нуля (WARN `... перенесён в сторону, счёт трафика — с нуля`). История не стирается, но в сводку такие файлы не входят. Не удалось перенести (в том числе имя переноса уже занято — второй перенос за ту же секунду) — WARN, трафик в файл не пишется до следующего запуска.
-- Сводка — все `*.json` каталога: `processes` — число файлов, в том числе остановленных процессов; `active` — обновлённые за последние 30 с. Нечитаемый файл пропускается с WARN `файл состояния пропущен в сводке`.
-- Сбросить счёт — остановить процесс и удалить его файл. Удаление чекпойнта или базы цели файл не трогает.
-
-Общий итог по нескольким машинам — вручную: соберите файлы с машин в один каталог и сложите, например в GiB:
-
-```sh
-mkdir -p all/host1 all/host2
-scp 'host1:.local/state/mongo-replicator/*.json' all/host1/
-scp 'host2:.local/state/mongo-replicator/*.json' all/host2/
-jq -s 'map(.traffic) | {src_in: (map(.src_in) | add), src_out: (map(.src_out) | add),
-    dst_in: (map(.dst_in) | add), dst_out: (map(.dst_out) | add)}
-    | map_values(. / 1073741824 * 100 | round / 100)' all/*/*.json
-```
-
-По базам — `jq -s 'group_by(.dst_db) | ...'`.
-
-## Сверка
-
-`mongo-replicator verify` отвечает, совпадает ли цель с источником: перед переключением приложения и на [репетиции](docs/runbook-rehearsal.md). Сверка — отдельный процесс рядом с работающим репликатором. Она читает его чекпойнт, аренду не берёт и на цель не пишет. Остановка сверки (Ctrl+C, `kill`) для репликатора незаметна.
-
-Сверяются документы, изменённые после `--since`, — за них отвечает репликатор; состояние до `--since` — забота дампа. Список изменённых сверка берёт из **своего** change stream по базе источника (без `updateLookup`). Число документов не сравнивается. Схема — коллекции с опциями, индексы, views — сверяется отдельно, по метаданным: при старте и в итоге. Расхождение в итоге может быть лагом репликатора (DDL источника, которую он ещё не применил), поэтому при расхождении итоговая сверка ждёт, пока чекпойнт пройдёт время чтения схемы источника, и сверяет заново; засчитывается сверка, во время которой схема источника не менялась. Не дождалась (репликатор остановлен, DDL идёт непрерывно) — WARN `схема: расхождения могут быть лагом репликатора — перепроверьте: mongo-replicator verify --schema-only` и расхождения первого чтения.
-
-```sh
-./bin/mongo-replicator verify --src "$SRC_URI" --dst "$DST_URI" --db marketplace --dst-db marketplace_v2 \
-    --since 1791900000 --log-file /var/log/repl/marketplace.verify.log
-```
-
-Опции `--src`, `--dst`, `--db`, `--dst-db`, `--log-*` и `--state-dir` — общие с запуском репликатора (форма `обе` в [таблице опций](#запуск)); `--db` и `--dst-db` — те же, что у репликатора. Свои опции:
-
-| Опция | Env | По умолчанию | |
-|---|---|---|---|
-| `--since` | `VERIFY_SINCE` | — | unix-сек, начало сверки; обязательна, если файла позиции нет; при найденном файле игнорируется с WARN |
-| `--rate` | `VERIFY_RATE` | `200` | максимум чтений документов в секунду с источника, `>= 1` |
-| `--sample` | `VERIFY_SAMPLE` | `1` | доля ключей `(0, 1]`, выбор по хэшу `_id`; когда `--rate` не успевает за потоком изменений |
-| `--until-caught-up` | `VERIFY_UNTIL_CAUGHT_UP` | — | закончить, когда проверены все ключи с временем события раньше позиции чекпойнта на момент, когда поток сверки её догнал |
-| `--ids` | — | — | файл `*.unverified.json` или `*.defects.json`: перепроверить эти ключи и выйти (поток — с текущего момента, без файла позиции и блокировки) |
-| `--schema-only` | — | — | сверить только схему и выйти |
-
-`--ids` и `--schema-only` несовместимы между собой и с `--since`, `--until-caught-up`, `--sample` — выход с кодом `2`. Без `--until-caught-up`, `--ids` и `--schema-only` сверка идёт, пока её не остановят (SIGINT/SIGTERM) или пока поток не закончится (`dropDatabase` на источнике).
-
-Коды выхода:
-
-- `0` — дефектов нет; «не проверено» допускается, оно видно в отчёте;
-- `1` — есть дефекты документов или схемы, ошибка выполнения (в т.ч. кластер недоступен или неверный пароль, а также не выполненная итоговая сверка схемы — тогда в итоге схема на старте) либо остановка по сигналу до итога (во время подключения, сверки схемы на старте или `--schema-only`, а у `--ids` — пока не все ключи проверены): сверки не было, а `0` значит «дефектов нет»;
-- `2` — ошибка опций или URI и пароля до подключения (как у репликатора), сверку нельзя начать (нет `--since` и файла позиции; файл позиции записан для другой сверки, а `--since` не задана) или файл позиции занят другой сверкой;
-- `130` — Ctrl+C или SIGTERM во время запроса пароля.
-
-SIGINT/SIGTERM после начала сверки — штатное завершение: позиция и отчёты записываются, код — по итогу. Исключение — `--ids`: файла позиции у неё нет, поэтому непроверенные ключи пишутся в `<имя>.ids.unverified.json` с причиной `stopped` (перепроверьте их этим файлом), код — `1`. Так же — при ошибке `--ids` (обрыв потока и т. п.).
-
-### Вердикт
-
-Позиция чекпойнта — время последнего применённого события, и применено всё **строго до** неё: токен сохраняется и посреди группы событий с одним временем (транзакция, пакетное удаление). Поэтому ключ (коллекция и `_id`) проверяется, когда позиция чекпойнта **строго больше** самого раннего непроверенного времени его события. Проверка при живых записях:
-
-1. S1 — документ источника и время чтения T1;
-2. ожидание, пока позиция чекпойнта станет строго больше T1;
-3. D — документ цели;
-4. S2 — снова документ источника и время чтения T2;
-5. ожидание, пока поток сверки пройдёт T2.
-
-- `D == S1` или `D == S2` — **совпал**;
-- `S1 == S2`, D другой, а событий по ключу в (T1, T2] нет — **дефект**: источник весь интервал не менялся, а цель расходится;
-- иначе документ «горячий» — повтор с новым временем; после 5 попыток — **не проверен** (причина `hot`).
-
-Документ сравнивается побайтно: репликатор пишет документ целиком, порядок полей сохраняется. «Документа нет» — обычное значение: так ловятся лишние документы на цели и недошедшие удаления. Ключи удалённой коллекции (`drop`) — «не проверено» с причиной `drop`; после `rename` ключи сверяются под новым именем. Для коллекций, созданных в потоке после `--since`, расхождение опций — известное ограничение (WARN `схема: известное ограничение`), а не дефект: опции `create` не переносятся (см. [«Ограничения»](#ограничения)).
-
-### Нагрузка и стоп-кран
-
-На источник идут второй change stream (повторный просмотр oplog, без `updateLookup`) и чтения по `_id` пачками до `min(500, --rate)` — каждый документ дважды (S1 и S2), оба чтения в счёт `--rate`. До 8 пачек идут конвейером: пока одни ждут чекпойнт, следующие читают источник. `--sample p` проверяет детерминированную долю ключей (по хэшу `_id`): после рестарта выбираются те же ключи, отброшенные **события** считаются в `sampled_out` (не ключи: часто меняющийся документ даёт несколько).
-
-Чтения обеих сторон — только с primary, read concern `majority`, независимо от read preference в URI: secondary источника может отставать, и чтение с него дало бы ложные дефекты. Клиенты сверки подключаются с `appName` `mongo-replicator-verify` — в `currentOp` и логах серверов её видно отдельно от репликатора.
-
-Очередь ключей — до 100 000. Если сверка не успевает, очередь растёт: уменьшите `--sample` или поднимите `--rate`. Нагрузка мешает источнику — остановите сверку (Ctrl+C): репликатор этого не заметит, а следующий запуск продолжит с файла позиции, пока его поток в окне oplog. Выпала из окна — выход с кодом `1`, ERROR с подсказкой удалить файл позиции и начать с более позднего `--since`.
-
-Чекпойнта на цели ещё нет (репликатор не запущен или не дошёл до первой записи) — сверка ждёт и раз в минуту пишет WARN `чекпойнта на цели ещё нет`. Чекпойнт другой пары баз — выход с кодом `1` (`ErrDBMismatch`). Подобранные `--rate` и `--sample` в файле позиции не хранятся: при продолжении задавайте их снова.
-
-### Права сверки
-
-| Источник | Цель |
-|---|---|
-| `read` на `--db` (`find`, `changeStream`, `listCollections`, `listIndexes`) | `read` на `--dst-db` (то же и чтение чекпойнта) |
-
-Пользователь репликатора (`readWrite` на `--dst-db`) подходит.
-
-### Файлы позиции и отчётов
-
-Каталог — `<state-dir>/verify/` (подкаталог, а не корень `--state-dir`: имя совпало бы с файлом состояния репликатора). Имена — как у [файла состояния](#состояние-на-машине), `<dst-db>.<8 hex>`:
-
-| Файл | |
-|---|---|
-| `<имя>.json` | позиция: токен потока сверки, непроверенные ключи, счётчики; записывается раз в 10 с и при выходе |
-| `<имя>.lock` | `flock` на всё время работы: вторая сверка той же базы цели — выход с кодом `2` (`сверка этой базы уже запущена`) |
-| `<имя>.defects.json`, `<имя>.unverified.json` | отчёты: массив `{"ns", "id", "reason", "src", "dst"}`, записываются при выходе и перед каждой записью позиции, если добавились записи (позиция не учитывает записей, которых нет в отчётах) |
-
-- Повторный запуск продолжает с файла позиции: `--since` игнорируется с WARN, отчёты прошлого запуска дополняются. В отчёте меньше записей, чем учли счётчики позиции (файл удалён, повреждён или усечён), — выход с кодом `1`, файл не трогается: верните файл или начните заново. Битый отчёт, чьих записей позиция не учла, переносится в `<имя>.defects.json.corrupt-<время UTC>` (или `unverified`) с WARN, и новый начинается пустым; не прочитанный по другой причине — выход с кодом `1`, файл не трогается. Начать заново — удалить `<имя>.json` и запустить с `--since`: отчёты прошлой сверки переносятся в `<имя>.defects.json.previous-<время UTC>` (и `unverified`) с WARN, новая пишет свои с нуля.
-- Файлы сверки создаются с правами `0600`: в отчётах — документы баз, а сводке трафика (группе общего `--state-dir`) они не нужны.
-- Позиция другой пары баз или другого кластера (источника или цели) без `--since` — код `2`, файл не трогается: опечатка в `--db` или URI не отрывает позицию. С `--since` такой файл переносится в `<имя>.json.mismatch-<время UTC>`, и сверка начинается заново. Битый файл переносится в `<имя>.json.corrupt-<время UTC>`; сверка начинается с `--since` (без неё — код `2`). Отчёты переносятся вместе с позицией, с той же причиной: их записи — единственный вход `--ids`.
-- В отчётах `id`, `src` и `dst` — canonical extended JSON (видна разница типов), документ обрезан до 4 КиБ, `null` — документа нет. Не больше 10 000 записей в файле; счётчики в логе — полные.
-- `--ids <файл>` перепроверяет ключи из отчёта: поток открывается с текущего момента и учитывает события только этих ключей, файла позиции и блокировки нет, отчёты — `<имя>.ids.defects.json` и `<имя>.ids.unverified.json` (отчёты основной сверки не затираются).
-
-### Лог сверки
-
-- раз в 10 с — INFO `сверка`: `checked` (вердикты, включая повторы горячих ключей), `matched`, `defects`, `unverified`, `queue`, `stream_lag` (поток сверки от времени источника) и `ckpt_lag` (чекпойнт от потока сверки) — в JSON в миллисекундах;
-- каждый дефект — ERROR `дефект` (`ns`, `id`, `reason`, `diff` — до 10 верхнеуровневых полей, которые различаются, отсутствуют или лишние); расхождение схемы — ERROR `схема: расхождение`, известное ограничение — WARN `схема: известное ограничение`;
-- каждый непроверенный ключ — WARN `не проверено` (`ns`, `id`, `reason`: `hot` или `drop`); остановленная `--ids` — один WARN `не проверено` с числом ключей (`keys`, `reason`: `stopped`);
-- ошибка чтения пачки — WARN `пачка сверки не проверена, повторю`: ключи возвращаются в очередь, выдача пачек — через 5 с;
-- продолжение с файла позиции — INFO `продолжаю сверку с файла позиции` (`pending` — ключей в очереди); с `--until-caught-up` — INFO `поток сверки догнал чекпойнт` (зафиксирована цель); `dropDatabase` или `invalidate` на источнике — INFO `поток сверки окончен`;
-- итог — INFO `итог сверки` со всеми счётчиками и путями отчётов; при дефектах — ERROR `есть дефекты; перепроверьте: mongo-replicator verify --ids <файл>`;
-- ошибка, с которой сверка вышла, — ERROR `сверка прервана` с подсказкой в `hint`.
-
-## Ограничения
-
-Событие change stream не может быть больше 16 МБ. Репликатор убирает из событий `updateDescription` (ему нужен только `fullDocument`), поэтому обновления документов до ~16 МБ проходят. Если документ так близок к 16 МБ, что не помещается в событие даже без `updateDescription`, сервер отвечает ошибкой 10334, и репликатор выходит с кодом `1`: продолжить можно только новой полной заливкой с `--start-ts` после этого изменения.
-
-Поток читается с `fullDocument: updateLookup`: для `update` на цель пишется текущая версия документа, найденная на источнике в момент чтения события. Отсюда два случая потери данных:
-
-- **(a) updateLookup после rename или drop + recreate.** Если к моменту чтения `update` коллекцию уже переименовали или пересоздали, документ не находится, `fullDocument` пустой и событие пропускается — без записи в лог: так же пропускается и безвредный `update`, за которым следует `delete`, и отличить их по событию нельзя. На цели в новой коллекции остаётся старая версия документа. Воспроизводит `TestLimitationUpdateLookupAfterRename`.
-- **(b) rename или drop + recreate в окне `--start-ts` → конец дампа.** Дамп уже содержит итоговую коллекцию `b` целиком, а повтор потока создаёт на цели `a` только из событий окна и переименовывает её в `b` с `dropTarget` — документы `b`, не тронутые в окне, уничтожаются. Воспроизводит `TestLimitationRenameInCatchUpWindow`. Для drop + recreate репликатор останавливается на `drop` (коллекция есть на цели из дампа); потеря происходит, если применить его через `--apply-drop`.
-
-Оба теста помечены `t.Skip`; без него они падают, пока ограничение не устранено. Будущий фикс для (a) — включить на источнике `changeStreamPreAndPostImages` и читать поток с `fullDocument: required`: post-image сохраняется в момент изменения и не зависит от последующих rename/drop. (b) так не устраняется: документов `b`, не тронутых в окне, в потоке нет вовсе, и способ чтения документа их не вернёт — для (b) нужно отдельное решение. До тех пор не выполняйте rename и drop + recreate коллекций в окне дампа и пока репликатор отстаёт.
-
-Rename коллекций внутри реплицируемой базы поддерживается. Перенос коллекций между базами (`renameCollection` из одной базы в другую) не предусмотрен; на 8.0 поток уровня базы видит его так (закреплено `TestIntegrationCrossDBRenameIn` / `TestIntegrationCrossDBRenameOut`):
-
-- перенос **наружу** (`X.a → Y.b`) — приходит только `drop X.a`: репликатор останавливается, как на любом `drop` (см. [«Удаления»](#удаления));
-- перенос **внутрь** (`Y.b → X.a`) — приходит как создание временной коллекции, её индексы, вставка всех документов и rename в `X.a` (поверх существующей `X.a` — с `dropTarget`): на цели появляется копия коллекции, репликация продолжается.
-
-### Удаления
-
-Удаления на источнике не предусмотрены: `drop` коллекции, которая есть на цели, перенос коллекции в другую базу (приходит как `drop`) и `dropDatabase` на цели **не применяются** — репликатор выходит с кодом `1` и ERROR с подсказкой. Всё до удаления уже на цели, чекпойнт стоит перед удалением, рестарт с теми же опциями снова останавливается на нём же.
-
-`dropDatabase` ловится уже на первом `drop`: сервер сначала присылает `drop` по каждой коллекции базы (в произвольном порядке), затем `dropDatabase`, затем `invalidate`. Поэтому подсказка в логе будет про коллекцию; если разрешить `drop` всех коллекций, репликатор дойдёт до `dropDatabase` и остановится на нём — `dropDatabase` не разрешается никогда.
-
-Исключения — `drop` применяется или пропускается без остановки:
-
-- временные коллекции самой MongoDB (`tmp.agg_out.<UUID>` от `$out`/`mapReduce`, `tmpXXXXX.renameCollection`, `tmpXXXXX.convertToCapped.*`) — `drop` применяется без остановки (INFO `DDL применён`, без WARN); такой `drop` даёт, например, неудачный `$out`. Имя сверяется с точным форматом, который генерирует MongoDB: пользовательские коллекции с похожими именами (`tmp.backup`, `tmp.agg_out.archive`) под исключение не попадают;
-- коллекции, которой нет на цели (view, time-series — их репликатор не переносит, или уже удалённая), — `drop` пропускается с WARN `drop <ns>: на цели такой коллекции нет (view/time-series или уже удалена)`: терять нечего;
-- view, который на цели есть (например, восстановлен из заливки), — `drop` применяется без остановки: данных во view нет.
-
-Каждый `$out` (и `mapReduce`) создаёт на цели `tmp.agg_out.*` и пишет WARN `коллекция создана без опций источника, проверьте вручную` — это шум, не ошибка: временная коллекция сразу переименовывается в целевую.
-
-### После остановки на drop
-
-В логе — ERROR с подсказкой `... перезапустите с --apply-drop <ns>`, в поле ошибки — `на источнике удалена коллекция <ns>, на цели не применено`. Если удаление ожидаемое, перезапустите с разрешением:
-
-```sh
-./bin/mongo-replicator --apply-drop marketplace.links   # или APPLY_DROP=marketplace.links
-```
-
-- `<ns>` — namespace **источника** (`--db`), даже если `--dst-db` другая: удалена будет `<dst-db>.links`;
-- разрешение одноразовое в пределах запуска: коллекция вычёркивается сразу после применения `drop`, ещё до сохранения чекпойнта; повторный `drop` той же коллекции (например, после пересоздания) снова останавливает репликатор. При рестарте с тем же `--apply-drop` разрешение действует заново — уберите коллекцию из `APPLY_DROP`/команды запуска после применения (об этом напоминает WARN `разрешены drop: ...` при старте);
-- сбой между `drop` на цели и сохранением чекпойнта безопасен. Повтор в том же процессе снова получит этот `drop`, но разрешения уже нет, а коллекции на цели тоже нет — `drop` пропускается с WARN `drop <ns>: на цели такой коллекции нет (view/time-series или уже удалена)`: это ожидаемо, коллекция удалена этим же `drop`. После рестарта с тем же `--apply-drop` `drop` применится снова, `drop` несуществующей коллекции игнорируется;
-- если `drop` (и пересоздание) пришлись на окно `--start-ts` → конец дампа, `--apply-drop` не применяйте: дамп уже содержит пересозданную коллекцию, а `drop` уничтожит её документы, не тронутые в окне (см. [«Ограничения»](#ограничения), (b)). Нужна новая заливка с более поздним `--start-ts`;
-- `dropDatabase` так не продолжить — только новая полная заливка (см. [«Восстановление»](#восстановление)).
-
-Уникальные индексы. Идемпотентность replace-upsert по `_id` держится, пока на цели нет уникальных вторичных индексов: при повторе старая версия документа может конфликтовать с более новым состоянием другого документа (E11000), и репликация встаёт в бесконечный повтор (см. «Гарантии»). Устраняется вручную на цели: удалите мешающий документ — последующие события потока его восстановят.
-
-Не поддерживаются (событие пропускается с WARN в логе, переносите вручную):
-
-- `collMod` и прочие изменения опций существующей коллекции;
-- views — не создаются;
-- опции `create` (capped, validator, collation, timeseries и т.п.) — коллекция создаётся обычной;
-- шардирование (`shardCollection`, `refineCollectionShardKey` и т.п.).
+- `collMod` and other changes of the options of an existing collection. **Avoid them until the switch.** A change that accepts more documents or keeps them longer (also dropping a TTL index) cannot wait: make it on the target **before** the source. If the source was first:
+  - Longer TTL, larger capped collection, or a TTL index dropped while the replicator lagged: do a [new full load](#quick-start). The target may have **deleted documents that the source still has**, and `verify` does not notice it.
+  - Looser validator: the replicator repeats `Document failed validation` until you loosen it on the target too.
+- New views.
+- Options of new collections: capped, validator, collation and others. The collection is created without them. A validator can be added with `collMod`; an option that cannot be added later, such as a collation, needs a [new full load](#quick-start). If `$out` or `mapReduce` replaces a collection with options, keep that job stopped until the switch: every run removes the options on the target.
+- Time series collections. Their documents are not replicated, **without a warning**. With the role `read`, `mongodump` cannot copy them and stops with `not authorized`. Leave each of them out of the dump with its own `--excludeCollection` and migrate them separately. Until they are on the target, `verify` reports `schema: mismatch`.
+- Stored functions (`system.js`): later changes are not replicated, **without a warning**.
+- Sharding commands.

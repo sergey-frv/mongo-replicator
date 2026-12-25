@@ -19,11 +19,11 @@ import (
 	"github.com/sergey-frv/mongo-replicator/internal/replicator"
 )
 
-// runVerifyTimeout — ожидание возврата runVerify: проверка ключа — опрос
-// чекпойнта раз в секунду и ожидание потока сверки.
+// runVerifyTimeout is how long to wait for runVerify to return: checking a key means polling the
+// checkpoint once per second and waiting for the verification stream.
 const runVerifyTimeout = 60 * time.Second
 
-// Схема без расхождений и ни одного изменённого ключа — код 0.
+// A schema without differences and no changed keys: code 0.
 func TestIntegrationRunVerifyClean(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), runVerifyTimeout)
 	defer cancel()
@@ -35,14 +35,14 @@ func TestIntegrationRunVerifyClean(t *testing.T) {
 	assert.Equal(t, 0, code)
 }
 
-// Испорченный документ на цели — дефект, код 1.
+// A corrupted document on the target is a defect, code 1.
 func TestIntegrationRunVerifyDefect(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), runVerifyTimeout)
 	defer cancel()
 	src, dst, db, since := prepareVerify(ctx, t)
 	_, err := src.Database(db).Collection("items").InsertOne(ctx, bson.D{{Key: "_id", Value: 1}, {Key: "v", Value: "a"}})
 	require.NoError(t, err)
-	_, err = dst.Database(db).Collection("items").InsertOne(ctx, bson.D{{Key: "_id", Value: 1}, {Key: "v", Value: "испорчен"}})
+	_, err = dst.Database(db).Collection("items").InsertOne(ctx, bson.D{{Key: "_id", Value: 1}, {Key: "v", Value: "corrupt"}})
 	require.NoError(t, err)
 	followCkpt(t, src, dst, db)
 
@@ -51,18 +51,19 @@ func TestIntegrationRunVerifyDefect(t *testing.T) {
 	assert.Equal(t, 1, code)
 }
 
-// itURIs — URI кластеров compose. Свои переменные, а не SRC_URI/DST_URI: тесты
-// удаляют базы, и шелл с загруженным .env не должен направить их на рабочие кластеры.
+// itURIs are the URIs of the compose clusters. Separate variables, not SRC_URI/DST_URI: the tests
+// delete databases, and a shell with a loaded .env must not point them at production clusters.
 func itURIs(t *testing.T) (srcURI, dstURI string) {
 	t.Helper()
 	srcURI, dstURI = os.Getenv("IT_SRC_URI"), os.Getenv("IT_DST_URI")
-	require.NotEmpty(t, srcURI, "IT_SRC_URI не задан: интеграционные тесты запускаются через make test-integration")
-	require.NotEmpty(t, dstURI, "IT_DST_URI не задан: интеграционные тесты запускаются через make test-integration")
+	require.NotEmpty(t, srcURI, "IT_SRC_URI is not set: run integration tests with make test-integration")
+	require.NotEmpty(t, dstURI, "IT_DST_URI is not set: run integration tests with make test-integration")
 	return srcURI, dstURI
 }
 
-// verifyOpts — опции сверки одноимённой пары баз db с начала since до догона
-// чекпойнта; файлы позиции и отчётов — во временном каталоге теста.
+// verifyOpts are the options of a verification of the pair of databases with the same name db from
+// since until it catches up with the checkpoint; the position and report files are in the temporary
+// directory of the test.
 func verifyOpts(t *testing.T, db string, since uint32) verifyOptions {
 	t.Helper()
 	srcURI, dstURI := itURIs(t)
@@ -72,7 +73,7 @@ func verifyOpts(t *testing.T, db string, since uint32) verifyOptions {
 	}
 }
 
-// waitRunVerify запускает runVerify в горутине и ждёт его кода выхода.
+// waitRunVerify starts runVerify in a goroutine and waits for its exit code.
 func waitRunVerify(t *testing.T, opts verifyOptions) int {
 	t.Helper()
 	done := make(chan int, 1)
@@ -83,14 +84,14 @@ func waitRunVerify(t *testing.T, opts verifyOptions) int {
 	case code := <-done:
 		return code
 	case <-time.After(runVerifyTimeout):
-		require.FailNow(t, "runVerify не вернулся")
+		require.FailNow(t, "runVerify did not return")
 		return 0
 	}
 }
 
-// prepareVerify подключается к кластерам и выдаёт тесту чистую одноимённую базу на
-// обоих (удаляется в cleanup) и начало сверки — секунду источника после удаления
-// базы: иначе поток сверки увидел бы dropDatabase остатков и закончился.
+// prepareVerify connects to the clusters and gives the test a clean database with the same name on
+// both (dropped in cleanup) and the start of the verification, a second of the source after the
+// database drop: otherwise the verification stream would see dropDatabase of the leftovers and end.
 func prepareVerify(ctx context.Context, t *testing.T) (src, dst *mongo.Client, db string, since uint32) {
 	t.Helper()
 	srcURI, dstURI := itURIs(t)
@@ -102,28 +103,28 @@ func prepareVerify(ctx context.Context, t *testing.T) (src, dst *mongo.Client, d
 		}
 		return dst.Database(db).Drop(ctx)
 	}
-	require.NoError(t, dropBoth(ctx), "остатки упавших прогонов: контейнеры живут между запусками")
+	require.NoError(t, dropBoth(ctx), "leftovers of failed runs: containers stay alive between runs")
 	t.Cleanup(func() { assert.NoError(t, dropBoth(context.Background())) })
 
 	name := t.Name()
 	dropped, err := appendNote(ctx, src, name)
-	require.NoError(t, err, "no-op в oplog источника")
+	require.NoError(t, err, "no-op in the source oplog")
 	var now bson.Timestamp
 	var noteErr error
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		ts, err := appendNote(ctx, src, name)
 		if err != nil {
-			noteErr = err // неожиданная ошибка прекращает ожидание и проверяется после него
+			noteErr = err // an unexpected error ends the wait and is checked after it
 			return
 		}
 		now = ts
-		assert.Greater(c, ts.T, dropped.T, "время источника не двигается: %d", ts.T)
-	}, 5*time.Second, 100*time.Millisecond, "время источника не ушло за секунду удаления базы")
-	require.NoError(t, noteErr, "no-op в oplog источника")
+		assert.Greater(c, ts.T, dropped.T, "source time does not advance: %d", ts.T)
+	}, 5*time.Second, 100*time.Millisecond, "source time did not pass the second of the database drop")
+	require.NoError(t, noteErr, "no-op in the source oplog")
 	return src, dst, db, now.T
 }
 
-// itClient подключается к uri; клиент отключается в cleanup.
+// itClient connects to uri; the client is disconnected in cleanup.
 func itClient(ctx context.Context, t *testing.T, uri string) *mongo.Client {
 	t.Helper()
 	c, err := connect(ctx, mongoopts.Client().ApplyURI(uri))
@@ -132,9 +133,9 @@ func itClient(ctx context.Context, t *testing.T, uri string) *mongo.Client {
 	return c
 }
 
-// followCkpt каждые 100 мс пишет no-op в oplog источника и ставит на него
-// чекпойнт db, до конца теста: «репликатор» без отставания (данные цели тест
-// готовит сам), а поток сверки двигается, не дожидаясь no-op сервера раз в 10 с.
+// followCkpt writes a no-op to the source oplog every 100 ms and sets the checkpoint of db to it,
+// until the end of the test: a "replicator" without lag (the test prepares the target data itself),
+// and the verification stream advances without waiting for the no-op of the server once in 10 s.
 func followCkpt(t *testing.T, src, dst *mongo.Client, db string) {
 	t.Helper()
 	name := t.Name()
@@ -152,14 +153,14 @@ func followCkpt(t *testing.T, src, dst *mongo.Client, db string) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			ts, err := appendNote(ctx, src, name)
 			if err == nil {
-				// токен — заглушка, которую TokenTime не разбирает: позиция — clusterTime
+				// the token is a stub that TokenTime cannot parse: the position is clusterTime
 				_, err = dst.Database(db).Collection(replicator.CheckpointColl).ReplaceOne(ctx,
 					bson.M{"_id": "checkpoint"},
 					bson.M{"_id": "checkpoint", "token": bson.M{"_data": "00"}, "clusterTime": ts, "db": db, "dst_db": db},
 					mongoopts.Replace().SetUpsert(true))
 			}
 			cancel()
-			if !assert.NoError(t, err, "чекпойнт за временем источника") {
+			if !assert.NoError(t, err, "checkpoint follows the source time") {
 				return
 			}
 		}
@@ -170,8 +171,8 @@ func followCkpt(t *testing.T, src, dst *mongo.Client, db string) {
 	})
 }
 
-// appendNote пишет no-op с меткой name в oplog источника и возвращает его время;
-// без t — для условий Eventually и горутин.
+// appendNote writes a no-op with the label name to the source oplog and returns its time; without
+// t, for Eventually conditions and goroutines.
 func appendNote(ctx context.Context, src *mongo.Client, name string) (bson.Timestamp, error) {
 	raw, err := src.Database("admin").RunCommand(ctx, bson.D{
 		{Key: "appendOplogNote", Value: 1},
@@ -184,7 +185,8 @@ func appendNote(ctx context.Context, src *mongo.Client, name string) (bson.Times
 	return bson.Timestamp{T: ts, I: i}, nil
 }
 
-// snake превращает имя теста в имя базы: TestIntegrationRunVerifyClean → integration_run_verify_clean.
+// snake turns a test name into a database name:
+// TestIntegrationRunVerifyClean → integration_run_verify_clean.
 func snake(name string) string {
 	rs := []rune(strings.TrimPrefix(name, "Test"))
 	var sb strings.Builder

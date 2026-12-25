@@ -9,13 +9,13 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
-// unitVerifier — сверка базы db без кластеров: для onEvent и onStream.
+// unitVerifier is a verification of the database db without clusters: for onEvent and onStream.
 func unitVerifier(cfg Config) *Verifier {
 	cfg.DB, cfg.DstDB, cfg.Rate, cfg.Sample = "db", "db", 200, 1
 	return New(nil, nil, cfg)
 }
 
-// dml — DML-событие ключа с _id int32 в db.coll в момент sec.
+// dml is a DML event of a key with an int32 _id in db.coll at the moment sec.
 func dml(t *testing.T, coll string, id int32, sec uint32) *streamEvent {
 	t.Helper()
 	ev := &streamEvent{OperationType: "update", ClusterTime: at(sec), NS: namespace{DB: "db", Coll: coll}}
@@ -23,7 +23,7 @@ func dml(t *testing.T, coll string, id int32, sec uint32) *streamEvent {
 	return ev
 }
 
-// В режиме --ids поток ставит в очередь только события ключей из файла.
+// In the --ids mode the stream puts only the events of the keys from the file into the queue.
 func TestOnEventIDsFilter(t *testing.T) {
 	v := unitVerifier(Config{IDs: "defects.json"})
 	v.q.add("db.items", rawID(t, int32(1)), bson.Timestamp{})
@@ -34,7 +34,7 @@ func TestOnEventIDsFilter(t *testing.T) {
 	assert.Equal(t, []itemView{{id: 1, first: 0, last: 20}}, viewsOf(batch{items: v.q.snapshot()}))
 }
 
-// Коллекция, созданная после начала сверки, запоминается и переезжает с rename.
+// A collection created after the start of the verification is remembered and moves along with a rename.
 func TestOnEventCreatedRename(t *testing.T) {
 	v := unitVerifier(Config{})
 
@@ -45,7 +45,7 @@ func TestOnEventCreatedRename(t *testing.T) {
 	assert.Equal(t, map[string]bool{"log2": true}, v.created)
 }
 
-// rename в другую базу — коллекции здесь больше нет: ждущие ключи «не проверены».
+// A rename to another database: the collection is no longer here, the waiting keys are unverified.
 func TestOnEventRenameOutOfDB(t *testing.T) {
 	v := unitVerifier(Config{})
 	v.onEvent(dml(t, "items", 1, 5))
@@ -58,19 +58,19 @@ func TestOnEventRenameOutOfDB(t *testing.T) {
 	assert.Equal(t, reasonDrop, v.unverified[0].Reason)
 }
 
-// dropDatabase оканчивает поток: проверки больше не ждут его время.
+// dropDatabase ends the stream: the checks no longer wait for its time.
 func TestOnEventDropDatabase(t *testing.T) {
 	v := unitVerifier(Config{})
 
 	v.onEvent(&streamEvent{OperationType: "dropDatabase", ClusterTime: at(10), NS: namespace{DB: "db"}})
 
-	assert.True(t, v.ended, "поток окончен")
+	assert.True(t, v.ended, "the stream ended")
 	got, ok := v.stream.get()
-	assert.True(t, ok, "отметка потока задана")
+	assert.True(t, ok, "the stream mark is set")
 	assert.Equal(t, maxTS, got)
 }
 
-// С токена invalidate поток не продолжить: позиция остаётся на прежнем токене.
+// The stream cannot be continued from the token of invalidate: the position stays at the previous token.
 func TestOnStreamInvalidateKeepsToken(t *testing.T) {
 	v := unitVerifier(Config{})
 	before := rawDoc(t, bson.D{{Key: "_data", Value: "before"}})
@@ -83,10 +83,11 @@ func TestOnStreamInvalidateKeepsToken(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, before, v.token)
-	assert.True(t, v.ended, "поток окончен")
+	assert.True(t, v.ended, "the stream ended")
 }
 
-// Выпадение из окна oplog (коды 286 и 280) — ErrHistoryLost с путём файла позиции.
+// Falling out of the oplog window (codes 286 and 280) is ErrHistoryLost with the path of the
+// position file.
 func TestStreamErrHistoryLost(t *testing.T) {
 	for name, code := range map[string]int32{"ChangeStreamHistoryLost": 286, "ChangeStreamFatalError": 280} {
 		t.Run(name, func(t *testing.T) {
@@ -96,7 +97,7 @@ func TestStreamErrHistoryLost(t *testing.T) {
 			err := v.streamErr(mongo.CommandError{Code: code})
 
 			require.ErrorIs(t, err, ErrHistoryLost)
-			assert.ErrorContains(t, err, "удалите /state/verify/db.json", "подсказка оператору")
+			assert.ErrorContains(t, err, "delete /state/verify/db.json", "operator hint")
 		})
 	}
 }

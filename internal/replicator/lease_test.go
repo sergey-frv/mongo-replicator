@@ -20,17 +20,17 @@ func TestLeaseHeldErr(t *testing.T) {
 	err := leaseHeldErr("shop_v2", "host-a:1:9f3a1c2e", until)
 
 	require.ErrorIs(t, err, ErrLeaseHeld)
-	assert.ErrorContains(t, err, "базу shop_v2 уже реплицирует host-a:1:9f3a1c2e")
-	assert.ErrorContains(t, err, "аренда до 2026-10-15T09:01:33Z", "время — в UTC")
+	assert.ErrorContains(t, err, "database shop_v2 is already replicated by host-a:1:9f3a1c2e")
+	assert.ErrorContains(t, err, "lease until 2026-10-15T09:01:33Z", "time is in UTC")
 }
 
 func TestLeaseLostErr(t *testing.T) {
 	r := New(nil, nil, Config{DB: "shop", DstDB: "shop_v2"})
 
-	err := fmt.Errorf("сохранение чекпойнта: %w", r.leaseLostErr())
+	err := fmt.Errorf("save checkpoint: %w", r.leaseLostErr())
 
 	require.ErrorIs(t, err, ErrLeaseLost)
-	assert.ErrorContains(t, err, "базу shop_v2")
+	assert.ErrorContains(t, err, "database shop_v2")
 	assert.ErrorContains(t, err, r.owner)
 }
 
@@ -44,7 +44,7 @@ func TestNewOwner(t *testing.T) {
 	re := regexp.MustCompile("^" + regexp.QuoteMeta(host) + fmt.Sprintf(":%d:", os.Getpid()) + "[0-9a-f]{8}$")
 	assert.Regexp(t, re, a)
 	assert.Regexp(t, re, b)
-	assert.NotEqual(t, a, b, "два экземпляра в одном процессе — разные владельцы")
+	assert.NotEqual(t, a, b, "two instances in one process are different owners")
 }
 
 func TestNewLeaseDefaults(t *testing.T) {
@@ -63,7 +63,7 @@ func TestLeaseExpiring(t *testing.T) {
 	}{
 		{0, false},
 		{10 * time.Second, false},
-		{40 * time.Second, false}, // ровно 2/3 TTL — ещё нет
+		{40 * time.Second, false}, // exactly 2/3 of the TTL: not yet
 		{40*time.Second + time.Millisecond, true},
 		{90 * time.Second, true},
 	}
@@ -73,26 +73,27 @@ func TestLeaseExpiring(t *testing.T) {
 	}
 }
 
-// Монотонное показание с настенным время сна не разделить (time не даёт их рассогласовать),
-// поэтому проверяется путь без монотонного показания у одной из сторон.
+// A test cannot make the monotonic and the wall-clock readings differ by the time of a sleep
+// (package time does not let them diverge), so it checks the path where one of the sides has no
+// monotonic reading.
 func TestLeaseElapsed(t *testing.T) {
 	ok := time.Now()
 
 	assert.Equal(t, time.Second, leaseElapsed(ok, ok.Add(time.Second)))
-	assert.Equal(t, time.Minute, leaseElapsed(ok, ok.Round(0).Add(time.Minute)), "без монотонного показания")
+	assert.Equal(t, time.Minute, leaseElapsed(ok, ok.Round(0).Add(time.Minute)), "without a monotonic reading")
 	assert.Equal(t, time.Minute, leaseElapsed(ok.Round(0).Add(-time.Minute), ok))
 }
 
-// Перед записью: без успешного продления дольше 2/3 TTL писать нельзя.
+// Before a write: without a successful renewal for longer than 2/3 of the TTL, writing is not allowed.
 func TestCheckLease(t *testing.T) {
 	r := New(nil, nil, Config{DB: "a"})
 
-	require.ErrorIs(t, r.checkLease(), errLeaseExpiring, "аренда не захвачена")
+	require.ErrorIs(t, r.checkLease(), errLeaseExpiring, "lease is not acquired")
 
 	now := time.Now()
 	r.leaseOK.Store(&now)
 
-	require.NoError(t, r.checkLease(), "аренда только что продлена")
+	require.NoError(t, r.checkLease(), "lease has just been renewed")
 
 	stale := now.Add(-r.leaseTTL)
 	r.leaseOK.Store(&stale)
@@ -100,16 +101,16 @@ func TestCheckLease(t *testing.T) {
 	err := r.checkLease()
 
 	require.ErrorIs(t, err, errLeaseExpiring)
-	assert.NotErrorIs(t, err, ErrLeaseLost, "временная: повтор Run захватит аренду снова")
+	assert.NotErrorIs(t, err, ErrLeaseLost, "temporary: a repeated Run acquires the lease again")
 }
 
-// holdLease отмечает аренду захваченной только что — для тестов записи без Run.
+// holdLease marks the lease as acquired just now, for tests of writes without Run.
 func holdLease(r *Replicator) {
 	now := time.Now()
 	r.leaseOK.Store(&now)
 }
 
-// Без живой аренды ни пачка, ни DDL на цель не уходят: ошибка аренды, а не сети.
+// Without a live lease neither a batch nor a DDL goes to the target: a lease error, not a network one.
 func TestWritesRequireLease(t *testing.T) {
 	r := New(nil, lazyClient(t), Config{DB: "d"})
 	stale := time.Now().Add(-r.leaseTTL)
@@ -120,13 +121,13 @@ func TestWritesRequireLease(t *testing.T) {
 	flushErr := r.flush(context.Background())
 	ddlErr := r.applyDDL(context.Background(), &ev)
 
-	require.ErrorIs(t, flushErr, errLeaseExpiring, "пачка")
+	require.ErrorIs(t, flushErr, errLeaseExpiring, "batch")
 	require.ErrorIs(t, ddlErr, errLeaseExpiring, "DDL")
 	assert.Nil(t, r.Status().LastDDL)
 }
 
-// Продление не удаётся (цели нет) дольше 2/3 TTL: Run отменяется с errLeaseExpiring,
-// но не раньше.
+// Renewal fails (there is no target) for longer than 2/3 of the TTL: Run is canceled with
+// errLeaseExpiring, but not earlier.
 func TestRenewLeaseExpiring(t *testing.T) {
 	quietLog(t)
 	r := New(nil, lazyClient(t), Config{DB: "a"})
@@ -144,11 +145,11 @@ func TestRenewLeaseExpiring(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		require.FailNow(t, "продление не остановилось")
+		require.FailNow(t, "renewal did not stop")
 	}
 
 	cause := context.Cause(ctx)
 	require.ErrorIs(t, cause, errLeaseExpiring)
 	assert.NotErrorIs(t, cause, ErrLeaseLost)
-	assert.GreaterOrEqual(t, time.Since(started), r.leaseTTL*2/3, "не раньше 2/3 TTL")
+	assert.GreaterOrEqual(t, time.Since(started), r.leaseTTL*2/3, "not earlier than 2/3 of the TTL")
 }

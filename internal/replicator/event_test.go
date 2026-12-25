@@ -17,7 +17,7 @@ func mustMarshal(t *testing.T, v any) []byte {
 	return b
 }
 
-// changeEvent собирает DML-событие потока по коллекции shop.orders.
+// changeEvent builds a DML stream event for the collection shop.orders.
 func changeEvent(op string, docKey bson.D, fields ...bson.E) bson.D {
 	return append(bson.D{
 		{Key: "_id", Value: bson.D{{Key: "_data", Value: "8263"}}},
@@ -27,16 +27,16 @@ func changeEvent(op string, docKey bson.D, fields ...bson.E) bson.D {
 	}, fields...)
 }
 
-// decodeEvent декодирует событие так же, как поток: из BSON в event.
+// decodeEvent decodes an event the same way as the stream does: from BSON into event.
 func decodeEvent(t *testing.T, d bson.D) event {
 	t.Helper()
 	var ev event
-	require.NoError(t, bson.Unmarshal(mustMarshal(t, d), &ev), "декодирование события")
-	require.NotEmpty(t, ev.ID, "resume token не декодирован")
+	require.NoError(t, bson.Unmarshal(mustMarshal(t, d), &ev), "decoding the event")
+	require.NotEmpty(t, ev.ID, "resume token is not decoded")
 	return ev
 }
 
-// insert, replace и update с документом — replace с upsert по _id.
+// insert, replace and update with a document are a replace with upsert by _id.
 func TestToModelUpsert(t *testing.T) {
 	for _, op := range []string{"insert", "replace", "update"} {
 		t.Run(op, func(t *testing.T) {
@@ -47,14 +47,14 @@ func TestToModelUpsert(t *testing.T) {
 
 			m, ok := toModel(&ev)
 
-			require.True(t, ok, "%s даёт модель", op)
+			require.True(t, ok, "%s gives a model", op)
 			require.IsType(t, &mongo.ReplaceOneModel{}, m, "%s — replace", op)
 			rm := m.(*mongo.ReplaceOneModel)
-			assert.Equal(t, bson.Raw(mustMarshal(t, bson.D{{Key: "_id", Value: int32(7)}})), bson.Raw(mustMarshal(t, rm.Filter)), "фильтр по _id")
+			assert.Equal(t, bson.Raw(mustMarshal(t, bson.D{{Key: "_id", Value: int32(7)}})), bson.Raw(mustMarshal(t, rm.Filter)), "filter by _id")
 			assert.Equal(t, bson.Raw(mustMarshal(t, bson.D{{Key: "_id", Value: int32(7)}, {Key: "z", Value: 1.5}, {Key: "a", Value: "x"}})), rm.Replacement,
-				"документ доходит байт в байт (порядок полей и типы)")
-			require.NotNil(t, rm.Upsert, "upsert не задан")
-			assert.True(t, *rm.Upsert, "upsert не задан")
+				"document arrives byte for byte (field order and types)")
+			require.NotNil(t, rm.Upsert, "upsert is not set")
+			assert.True(t, *rm.Upsert, "upsert is not set")
 		})
 	}
 }
@@ -64,8 +64,8 @@ func TestToModelDelete(t *testing.T) {
 		name   string
 		docKey bson.D
 	}{
-		{"documentKey из _id", bson.D{{Key: "_id", Value: int32(7)}}},
-		{"составной documentKey шардированного источника", bson.D{{Key: "region", Value: "kg"}, {Key: "_id", Value: int32(7)}}},
+		{"documentKey of _id", bson.D{{Key: "_id", Value: int32(7)}}},
+		{"compound documentKey of a sharded source", bson.D{{Key: "region", Value: "kg"}, {Key: "_id", Value: int32(7)}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -73,22 +73,22 @@ func TestToModelDelete(t *testing.T) {
 
 			m, ok := toModel(&ev)
 
-			require.True(t, ok, "удаление даёт модель")
-			require.IsType(t, &mongo.DeleteOneModel{}, m, "удаление — delete")
+			require.True(t, ok, "delete gives a model")
+			require.IsType(t, &mongo.DeleteOneModel{}, m, "delete event gives a delete model")
 			assert.Equal(t, bson.Raw(mustMarshal(t, bson.D{{Key: "_id", Value: int32(7)}})), bson.Raw(mustMarshal(t, m.(*mongo.DeleteOneModel).Filter)),
-				"фильтр строго по _id")
+				"filter strictly by _id")
 		})
 	}
 }
 
-// update + updateLookup без документа: к моменту чтения документа на источнике его уже нет.
+// update + updateLookup without a document: by the time the document is read it is no longer on the source.
 func TestToModelUpdateWithoutDocument(t *testing.T) {
 	cases := []struct {
 		name   string
 		fields []bson.E
 	}{
 		{"fullDocument: null", []bson.E{{Key: "fullDocument", Value: nil}}},
-		{"нет поля fullDocument", nil},
+		{"no fullDocument field", nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -96,24 +96,24 @@ func TestToModelUpdateWithoutDocument(t *testing.T) {
 
 			m, ok := toModel(&ev)
 
-			assert.False(t, ok, "update без документа пропускается")
-			assert.Nil(t, m, "update без документа пропускается")
+			assert.False(t, ok, "update without a document is skipped")
+			assert.Nil(t, m, "update without a document is skipped")
 		})
 	}
 }
 
-// Не DML-событие (DDL) модели не даёт.
+// An event that is not DML (DDL) gives no model.
 func TestToModelNotDML(t *testing.T) {
 	ev := decodeEvent(t, changeEvent("drop", bson.D{{Key: "_id", Value: int32(7)}}))
 
 	m, ok := toModel(&ev)
 
-	assert.False(t, ok, "drop — не DML")
-	assert.Nil(t, m, "drop — не DML")
+	assert.False(t, ok, "drop is not DML")
+	assert.Nil(t, m, "drop is not DML")
 }
 
-// Декодированные bson.Raw не должны ссылаться на буфер события:
-// драйвер переиспользует его при следующем getMore, а мы держим документы до flush.
+// Decoded bson.Raw values must not reference the event buffer: the driver reuses it on the next
+// getMore, while we keep the documents until flush.
 func TestRawIsCopied(t *testing.T) {
 	buf := mustMarshal(t, bson.D{
 		{Key: "_id", Value: bson.D{{Key: "_data", Value: "8263"}}},
@@ -126,8 +126,8 @@ func TestRawIsCopied(t *testing.T) {
 
 	copy(buf, bytes.Repeat([]byte{0xFF}, len(buf)))
 
-	assert.Equal(t, bson.Raw(mustMarshal(t, bson.D{{Key: "_data", Value: "8263"}})), ev.ID, "resume token ссылается на буфер события")
-	assert.Equal(t, bson.Raw(mustMarshal(t, bson.D{{Key: "_id", Value: int32(7)}})), ev.DocumentKey, "documentKey ссылается на буфер события")
+	assert.Equal(t, bson.Raw(mustMarshal(t, bson.D{{Key: "_data", Value: "8263"}})), ev.ID, "resume token refers to the event buffer")
+	assert.Equal(t, bson.Raw(mustMarshal(t, bson.D{{Key: "_id", Value: int32(7)}})), ev.DocumentKey, "documentKey refers to the event buffer")
 	assert.Equal(t, bson.Raw(mustMarshal(t, bson.D{{Key: "_id", Value: int32(7)}, {Key: "a", Value: "x"}})), ev.FullDocument,
-		"fullDocument ссылается на буфер события")
+		"fullDocument refers to the event buffer")
 }

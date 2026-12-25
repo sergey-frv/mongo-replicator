@@ -5,9 +5,9 @@ import (
 	"strings"
 )
 
-// maskURI заменяет пароль в URI на xxxxx. Разбор строковый, а не url.Parse:
-// multi-host URI (h1:27017,h2:27017) net/url может не разобрать. Userinfo
-// ищем до первого "/": драйвер допускает в пароле "?", но не "/".
+// maskURI replaces the password in a URI with xxxxx. The parsing is by strings, not by url.Parse:
+// net/url may fail to parse a multi-host URI (h1:27017,h2:27017). We look for the userinfo up to
+// the first "/": the driver allows "?" in the password, but not "/".
 func maskURI(uri string) string {
 	start := schemeEnd(uri)
 	if start < 0 {
@@ -29,8 +29,9 @@ func maskURI(uri string) string {
 	return uri[:start+colon+1] + "xxxxx" + uri[start+at:]
 }
 
-// schemeEnd — индекс после "<схема>://" в начале URI, -1 — схемы нет. "://" дальше
-// в строке (mongodb:u:pw@h://x) схемой не считается: иначе пароль до него не ищется.
+// schemeEnd is the index after "<scheme>://" at the start of the URI, -1 means there is no scheme.
+// A "://" further in the string (mongodb:u:pw@h://x) is not considered a scheme: otherwise the
+// password before it would not be looked for.
 func schemeEnd(uri string) int {
 	i := strings.Index(uri, "://")
 	if i <= 0 {
@@ -46,17 +47,18 @@ func schemeEnd(uri string) int {
 	return i + len("://")
 }
 
-// secretOptions — параметры URI (ключи в нижнем регистре), значения которых секретны.
+// secretOptions are the URI parameters (keys in lower case) whose values are secret.
 var secretOptions = map[string]bool{
 	"tlscertificatekeyfilepassword":   true,
 	"sslclientcertificatekeypassword": true,
 	"authmechanismproperties":         true, // AWS_SESSION_TOKEN:...
 }
 
-// maskOptions заменяет на xxxxx значения секретных параметров URI. Драйвер берёт query
-// после первого "?" и делит пары только по "&" и ";": "?" в значении — часть значения.
-// Первый "?" query строкой не найти ("?" допустим и в имени пользователя), поэтому
-// делим по "&" и ";", а ключ ищем в начале пары и после каждого "?" в ней (maskPair).
+// maskOptions replaces the values of the secret URI parameters with xxxxx. The driver takes the
+// query after the first "?" and splits the pairs only by "&" and ";": a "?" in a value is a part of
+// the value. The first "?" of the query cannot be found by strings ("?" is allowed in the user name
+// too), so we split by "&" and ";", and look for the key at the start of a pair and after each "?"
+// in it (maskPair).
 func maskOptions(uri string) string {
 	var b strings.Builder
 	for {
@@ -71,8 +73,8 @@ func maskOptions(uri string) string {
 	}
 }
 
-// maskPair маскирует до конца пары значение первого секретного ключа, найденного
-// в её начале или после "?" (tlsCertificateKeyFilePassword=a?b — значение "a?b").
+// maskPair masks, to the end of the pair, the value of the first secret key found at its start or
+// after a "?" (tlsCertificateKeyFilePassword=a?b has the value "a?b").
 func maskPair(pair string) string {
 	for start := 0; ; {
 		if key, _, ok := strings.Cut(pair[start:], "="); ok && secretKey(key) {
@@ -86,17 +88,18 @@ func maskPair(pair string) string {
 	}
 }
 
-// secretKey — ключ секретного параметра. Сравниваем после unescape: драйвер принимает
-// и экранированный ключ. Неразбираемый ключ считаем секретным.
+// secretKey reports whether key is the key of a secret parameter. We compare after unescape: the
+// driver accepts an escaped key too. A key that cannot be parsed is considered secret.
 func secretKey(key string) bool {
 	k, err := url.QueryUnescape(key)
 	return err != nil || secretOptions[strings.ToLower(k)]
 }
 
-// shownURI — URI для вывода без разбора драйвером: с замаскированными паролем и секретными параметрами.
-// false — выводить нельзя: пароль некорректного URI maskURI не нашёл (неэкранированный "/")
-// или нашёл не целиком (неэкранированные "@" и "/": mongodb://u:p@x/Secret@h/ — хвост "x/Secret").
-// Лишний "@" после схемы корректному URI с паролем не нужен, ложное срабатывание лишь прячет URI.
+// shownURI is a URI for output without parsing by the driver: with the password and the secret
+// parameters masked. false means it must not be printed: maskURI did not find the password of an
+// invalid URI (an unescaped "/") or did not find all of it (unescaped "@" and "/":
+// mongodb://u:p@x/Secret@h/ has the tail "x/Secret"). A valid URI with a password does not need an
+// extra "@" after the scheme; a false positive only hides the URI.
 func shownURI(uri string) (string, bool) {
 	userMasked := maskURI(uri)
 	masked := maskOptions(userMasked)
@@ -106,11 +109,11 @@ func shownURI(uri string) (string, bool) {
 	return masked, strings.Count(userMasked[schemeEnd(userMasked):], "@") == 1
 }
 
-// logURI — URI для лога до его разбора: с замаскированными секретами, а если пароль
-// может остаться в тексте (некорректный URI) — не выводит URI вовсе.
+// logURI is a URI for the log before it is parsed: with the secrets masked, and if the password may
+// stay in the text (an invalid URI), it does not print the URI at all.
 func logURI(uri string) string {
 	if shown, ok := shownURI(uri); ok {
 		return shown
 	}
-	return "(скрыт: в нём может быть пароль)"
+	return "(hidden: it may contain a password)"
 }

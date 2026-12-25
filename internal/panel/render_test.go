@@ -16,7 +16,7 @@ import (
 	"github.com/sergey-frv/mongo-replicator/internal/traffic"
 )
 
-// ansi — цветовые escape-последовательности ConsoleWriter
+// ansi is the color escape sequences of ConsoleWriter
 var ansi = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 const (
@@ -25,14 +25,14 @@ const (
 	GiB = 1 << 30
 )
 
-// panelLines — строки панели v в окне шириной width без цветовых последовательностей
+// panelLines are the lines of the panel v in a window of the given width without color sequences
 func panelLines(v view, width int) []string {
 	return strings.Split(ansi.ReplaceAllString(renderPanel(v, width), ""), "\n")
 }
 
 func clock(h, m, s int) time.Time { return time.Date(2026, 10, 15, h, m, s, 0, time.Local) }
 
-// catchUpOf — догон после лагов lags, снятых раз в 10 с; последний — в at
+// catchUpOf is catch-up after the given lags, taken once in 10 s; the last one is taken at the time at
 func catchUpOf(at time.Time, lags ...time.Duration) catchUp {
 	var c catchUp
 	for i, lag := range lags {
@@ -41,7 +41,7 @@ func catchUpOf(at time.Time, lags ...time.Duration) catchUp {
 	return c
 }
 
-// workingView — работа после догона: все строки панели заполнены
+// workingView is running after catch-up: all lines of the panel are filled
 func workingView() view {
 	at := clock(19, 37, 20)
 	return view{
@@ -74,16 +74,16 @@ func TestRenderPanel(t *testing.T) {
 	lines := panelLines(v, 100)
 
 	assert.Equal(t, []string{
-		"● работает  marketplace → marketplace_v2   с запуска 25м0с",
-		"── репликация " + strings.Repeat("─", 86),
-		"  лаг        0с             применено до 19:37:18",
-		"  скорость   19/с           ▏▁▂▂▂▃▃▃▄▄▄▅▅▆▆▆▇▇▇██▕ 2–59/с",
-		"  применено  1 727 851      пачка 19:37:18: 1 (ins 1) в OrderEvents",
+		"● running  marketplace → marketplace_v2   uptime 25m0s",
+		"── replication " + strings.Repeat("─", 85),
+		"  lag        0s             applied up to 19:37:18",
+		"  rate       19/s           ▏▁▂▂▂▃▃▃▄▄▄▅▅▆▆▆▇▇▇██▕ 2–59/s",
+		"  applied    1 727 851      batch 19:37:18: 1 (ins 1) in OrderEvents",
 		"  DDL        11:40:02       createIndexes marketplace.OrderItems (slug_1)",
-		"── трафик " + strings.Repeat("─", 90),
-		"  источник   ↓ 4.1 KiB/с    ▏                   █▕ всего ↓ 881 MiB ↑ 2.7 MiB",
-		"  цель       ↑ 3.8 KiB/с    ▏                   █▕ всего ↑ 278 MiB ↓ 36.3 MiB",
-		"  машина     процессов 1, активно 1 · на 19:36  всего ↓ 881 MiB ↑ 277.9 MiB",
+		"── traffic " + strings.Repeat("─", 89),
+		"  source     ↓ 4.1 KiB/s    ▏                   █▕ total ↓ 881 MiB ↑ 2.7 MiB",
+		"  target     ↑ 3.8 KiB/s    ▏                   █▕ total ↑ 278 MiB ↓ 36.3 MiB",
+		"  machine    processes 1, active 1 · at 19:36  total ↓ 881 MiB ↑ 277.9 MiB",
 	}, lines)
 }
 
@@ -94,8 +94,8 @@ func TestRenderPanelRateThousands(t *testing.T) {
 
 	lines := panelLines(v, 100)
 
-	assert.Equal(t, "  скорость   12 000/с       ▏                  ▆█▕ 8 803–12 000/с", lines[3],
-		"число и диапазон — целые с группами разрядов, без дробей средних колонок")
+	assert.Equal(t, "  rate       12 000/s       ▏                  ▆█▕ 8 803–12 000/s", lines[3],
+		"value and range are integers with grouped digits, without the fractions of column averages")
 }
 
 func TestRenderPanelRateClamped(t *testing.T) {
@@ -105,27 +105,27 @@ func TestRenderPanelRateClamped(t *testing.T) {
 
 	lines := panelLines(v, 100)
 
-	assert.Equal(t, "  скорость   25/с           ▏███████████████▂▄▅▇█▕ 5–12 000/с", lines[3],
-		"старые столбики упираются в верх, диапазон — настоящий за минуту")
+	assert.Equal(t, "  rate       25/s           ▏███████████████▂▄▅▇█▕ 5–12 000/s", lines[3],
+		"old bars are capped at the top, the range is the real one for the minute")
 }
 
 func TestRenderPanelStarting(t *testing.T) {
 	at := clock(12, 0, 5)
-	// лаг неизвестен, точек графиков ещё нет, без пачки, DDL и сводки
+	// the lag is unknown, there are no graph points yet, no batch, DDL or summary
 	v := view{st: replicator.Status{DB: "a", DstDB: "b", Started: at.Add(-5 * time.Second), Rate: 0.3, Lag: -1,
 		Traffic: traffic.Info{SrcIn: 512, SrcOut: 1536}, State: replicator.StateStarting}, at: at}
 
 	lines := panelLines(v, 100)
 
 	assert.Equal(t, []string{
-		"◌ запуск  a → b   с запуска 5с",
-		"── репликация " + strings.Repeat("─", 86),
-		"  лаг        неизвестен",
-		"  скорость   0.3/с          ▏                    ▕",
-		"  применено  0",
-		"── трафик " + strings.Repeat("─", 90),
-		"  источник   ↓ —            ▏                    ▕ всего ↓ 512 B ↑ 1.5 KiB",
-		"  цель       ↑ —            ▏                    ▕ всего ↑ 0 B ↓ 0 B",
+		"◌ starting  a → b   uptime 5s",
+		"── replication " + strings.Repeat("─", 85),
+		"  lag        unknown",
+		"  rate       0.3/s          ▏                    ▕",
+		"  applied    0",
+		"── traffic " + strings.Repeat("─", 89),
+		"  source     ↓ —            ▏                    ▕ total ↓ 512 B ↑ 1.5 KiB",
+		"  target     ↑ —            ▏                    ▕ total ↑ 0 B ↓ 0 B",
 	}, lines)
 }
 
@@ -137,10 +137,10 @@ func TestRenderPanelCatchUp(t *testing.T) {
 	lines := panelLines(v, 100)
 
 	assert.Equal(t, []string{
-		"◐ догоняет  marketplace → marketplace_v2   с запуска 25м0с",
-		"── репликация " + strings.Repeat("─", 86),
-		"  лаг        21ч0м          ███████████░░░░░░░░░ 58% · ~7с до 0",
-		"  скорость   19/с           ▏▁▂▂▂▃▃▃▄▄▄▅▅▆▆▆▇▇▇██▕ 2–59/с",
+		"◐ catching up  marketplace → marketplace_v2   uptime 25m0s",
+		"── replication " + strings.Repeat("─", 85),
+		"  lag        21h0m          ███████████░░░░░░░░░ 58% · ~7s left",
+		"  rate       19/s           ▏▁▂▂▂▃▃▃▄▄▄▅▅▆▆▆▇▇▇██▕ 2–59/s",
 	}, lines[:4])
 }
 
@@ -151,7 +151,7 @@ func TestRenderPanelCatchUpNoEstimate(t *testing.T) {
 
 	lines := panelLines(v, 100)
 
-	assert.Equal(t, "  лаг        2д2ч           ░░░░░░░░░░░░░░░░░░░░ 0%", lines[2], "одна точка догона — только процент")
+	assert.Equal(t, "  lag        2d2h           ░░░░░░░░░░░░░░░░░░░░ 0%", lines[2], "one catch-up point gives only the percentage")
 }
 
 func TestRenderPanelCatchUpTail(t *testing.T) {
@@ -161,8 +161,8 @@ func TestRenderPanelCatchUpTail(t *testing.T) {
 
 	lines := panelLines(v, 100)
 
-	assert.Equal(t, "  лаг        57с            ███████████████████░ 99% · ~0с до 0", lines[2],
-		"лаг 57 с от стартовых 28 ч — не 100%, пока догон идёт")
+	assert.Equal(t, "  lag        57s            ███████████████████░ 99% · ~0s left", lines[2],
+		"lag 57 s of the initial 28 h: not 100%, catch-up is still active")
 }
 
 func TestRenderPanelCatchUpFloat(t *testing.T) {
@@ -172,8 +172,8 @@ func TestRenderPanelCatchUpFloat(t *testing.T) {
 
 	lines := panelLines(v, 100)
 
-	assert.Equal(t, "  лаг        48с            ████░░░░░░░░░░░░░░░░ 20% · ~40с до 0", lines[2],
-		"доля 1-48/60 = 0.19999999999999996 — 20%, не 19%")
+	assert.Equal(t, "  lag        48s            ████░░░░░░░░░░░░░░░░ 20% · ~40s left", lines[2],
+		"share 1-48/60 = 0.19999999999999996 is 20%, not 19%")
 }
 
 func TestRenderPanelRetryDuringCatchUp(t *testing.T) {
@@ -184,9 +184,9 @@ func TestRenderPanelRetryDuringCatchUp(t *testing.T) {
 
 	lines := panelLines(v, 100)
 
-	assert.Equal(t, "↻ повтор 2  marketplace → marketplace_v2   с запуска 25м0с", lines[0])
-	assert.Equal(t, "  лаг        21ч0м          применено до 19:37:18", lines[2], "без полосы и оценки")
-	assert.Equal(t, "ошибка: connection refused", lines[len(lines)-1])
+	assert.Equal(t, "↻ retry 2  marketplace → marketplace_v2   uptime 25m0s", lines[0])
+	assert.Equal(t, "  lag        21h0m          applied up to 19:37:18", lines[2], "without the bar and the estimate")
+	assert.Equal(t, "error: connection refused", lines[len(lines)-1])
 }
 
 func TestRenderPanelStopped(t *testing.T) {
@@ -195,13 +195,13 @@ func TestRenderPanelStopped(t *testing.T) {
 		lastErr string
 		want    []string
 	}{
-		{"с ошибкой", "аренду забрал другой процесс", []string{
-			"✗ остановлен  marketplace → marketplace_v2   с запуска 25м0с",
-			"ошибка: аренду забрал другой процесс",
+		{"with an error", "another process took the lease", []string{
+			"✗ stopped  marketplace → marketplace_v2   uptime 25m0s",
+			"error: another process took the lease",
 		}},
-		{"без ошибки", "", []string{
-			"✗ остановлен  marketplace → marketplace_v2   с запуска 25м0с",
-			"  машина     процессов 1, активно 1 · на 19:36  всего ↓ 881 MiB ↑ 277.9 MiB",
+		{"without an error", "", []string{
+			"✗ stopped  marketplace → marketplace_v2   uptime 25m0s",
+			"  machine    processes 1, active 1 · at 19:36  total ↓ 881 MiB ↑ 277.9 MiB",
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -210,7 +210,7 @@ func TestRenderPanelStopped(t *testing.T) {
 
 			lines := panelLines(v, 100)
 
-			assert.Equal(t, tc.want, []string{lines[0], lines[len(lines)-1]}, "шапка и последняя строка")
+			assert.Equal(t, tc.want, []string{lines[0], lines[len(lines)-1]}, "header and last line")
 		})
 	}
 }
@@ -223,25 +223,25 @@ func TestRenderPanelStateColors(t *testing.T) {
 		catchUp catchUp
 		want    string
 	}{
-		{"работает", replicator.Status{State: replicator.StateRunning}, catchUp{},
-			okStyle.Render("● работает")},
-		{"догоняет", replicator.Status{State: replicator.StateRunning, Lag: 2 * time.Minute},
-			catchUpOf(at, 2*time.Minute), warnStyle.Render("◐ догоняет")},
-		{"повтор", replicator.Status{State: replicator.StateRetry, Retry: 3}, catchUp{},
-			warnStyle.Render("↻ повтор 3")},
-		{"запуск", replicator.Status{State: replicator.StateStarting}, catchUp{},
-			labelStyle.Render("◌ запуск")},
-		{"остановлен с ошибкой", replicator.Status{State: replicator.StateStopped, LastErr: "x"}, catchUp{},
-			errStyle.Render("✗ остановлен")},
-		{"остановлен без ошибки", replicator.Status{State: replicator.StateStopped}, catchUp{},
-			labelStyle.Render("✗ остановлен")},
+		{"running", replicator.Status{State: replicator.StateRunning}, catchUp{},
+			okStyle.Render("● running")},
+		{"catching up", replicator.Status{State: replicator.StateRunning, Lag: 2 * time.Minute},
+			catchUpOf(at, 2*time.Minute), warnStyle.Render("◐ catching up")},
+		{"retry", replicator.Status{State: replicator.StateRetry, Retry: 3}, catchUp{},
+			warnStyle.Render("↻ retry 3")},
+		{"starting", replicator.Status{State: replicator.StateStarting}, catchUp{},
+			labelStyle.Render("◌ starting")},
+		{"stopped with an error", replicator.Status{State: replicator.StateStopped, LastErr: "x"}, catchUp{},
+			errStyle.Render("✗ stopped")},
+		{"stopped without an error", replicator.Status{State: replicator.StateStopped}, catchUp{},
+			labelStyle.Render("✗ stopped")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := view{st: tc.st, at: at, catchUp: tc.catchUp}
 
 			head, _, _ := strings.Cut(renderPanel(v, 100), "\n")
 
-			assert.True(t, strings.HasPrefix(head, tc.want), "шапка %q", head)
+			assert.True(t, strings.HasPrefix(head, tc.want), "header %q", head)
 		})
 	}
 }
@@ -251,16 +251,16 @@ func TestRenderPanelLagColors(t *testing.T) {
 		lag  time.Duration
 		want string
 	}{
-		{9 * time.Second, lagGoodStyle.Render("9с")},
-		{10 * time.Second, lagSlowStyle.Render("10с")},
-		{59 * time.Second, lagSlowStyle.Render("59с")},
-		{time.Minute, lagBadStyle.Render("1м0с")},
+		{9 * time.Second, lagGoodStyle.Render("9s")},
+		{10 * time.Second, lagSlowStyle.Render("10s")},
+		{59 * time.Second, lagSlowStyle.Render("59s")},
+		{time.Minute, lagBadStyle.Render("1m0s")},
 	} {
 		v := view{st: replicator.Status{Lag: tc.lag, State: replicator.StateRunning}, at: clock(12, 0, 0)}
 
 		raw := renderPanel(v, 100)
 
-		assert.Contains(t, raw, tc.want, "лаг %s", tc.lag)
+		assert.Contains(t, raw, tc.want, "lag %s", tc.lag)
 	}
 }
 
@@ -269,7 +269,7 @@ func TestRenderPanelErrorColor(t *testing.T) {
 
 	raw := renderPanel(v, 100)
 
-	assert.True(t, strings.HasSuffix(raw, errStyle.Render("ошибка: connection refused")), "строка ошибки — последней")
+	assert.True(t, strings.HasSuffix(raw, errStyle.Render("error: connection refused")), "error line is last")
 }
 
 func TestRenderPanelNewlines(t *testing.T) {
@@ -279,9 +279,9 @@ func TestRenderPanelNewlines(t *testing.T) {
 
 	lines := panelLines(v, 100)
 
-	assert.Len(t, lines, 11, "переводы строк не добавили строк")
+	assert.Len(t, lines, 11, "line breaks added no lines")
 	assert.Equal(t, "  DDL        11:40:02       createIndexes marketplace.OrderItems (slug_1 unique)", lines[5])
-	assert.Equal(t, "ошибка: write failed: duplicate key", lines[10])
+	assert.Equal(t, "error: write failed: duplicate key", lines[10])
 }
 
 func TestRenderPanelControlChars(t *testing.T) {
@@ -293,22 +293,22 @@ func TestRenderPanelControlChars(t *testing.T) {
 
 	lines := panelLines(v, 120)
 
-	assert.Equal(t, "✗ остановлен  mar�[2Jketplace → marketplace_v2   с запуска 25м0с", lines[0])
-	assert.Equal(t, "  применено  1 727 851      пачка 19:37:18: 1 (ins 1) в Private�]52;c;aGk=�Urls", lines[4])
+	assert.Equal(t, "✗ stopped  mar�[2Jketplace → marketplace_v2   uptime 25m0s", lines[0])
+	assert.Equal(t, "  applied    1 727 851      batch 19:37:18: 1 (ins 1) in Private�]52;c;aGk=�Urls", lines[4])
 	assert.Equal(t, "  DDL        11:40:02       createIndexes marketplace.�31mOrderItems (slug_1)", lines[5])
-	assert.Equal(t, "ошибка: write failed: �]8;;http://x�\\key", lines[10])
+	assert.Equal(t, "error: write failed: �]8;;http://x�\\key", lines[10])
 }
 
 func TestPlainText(t *testing.T) {
 	for _, tc := range []struct {
 		name, s, want string
 	}{
-		{"обычный", "marketplace.OrderItems", "marketplace.OrderItems"},
-		{"переводы строк", "a\r\nb\nc\rd\te", "a b c d e"},
+		{"plain", "marketplace.OrderItems", "marketplace.OrderItems"},
+		{"line breaks", "a\r\nb\nc\rd\te", "a b c d e"},
 		{"ESC", "a\x1b[31mb", "a�[31mb"},
-		{"BEL и DEL", "a\x07b\x7fc", "a�b�c"},
+		{"BEL and DEL", "a\x07b\x7fc", "a�b�c"},
 		{"C1", "a\u009b31mb", "a�31mb"},
-		{"битый UTF-8", "a\x9bb", "a�b"},
+		{"broken UTF-8", "a\x9bb", "a�b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := plainText(tc.s)
@@ -318,11 +318,11 @@ func TestPlainText(t *testing.T) {
 	}
 }
 
-// assertWithin проверяет, что ни одна строка lines не шире окна width
+// assertWithin checks that no line of lines is wider than the window (width)
 func assertWithin(t *testing.T, width int, lines []string) {
 	t.Helper()
 	for _, l := range lines {
-		assert.LessOrEqual(t, lipgloss.Width(l), width, "строка %q", l)
+		assert.LessOrEqual(t, lipgloss.Width(l), width, "line %q", l)
 	}
 }
 
@@ -332,43 +332,43 @@ func TestRenderPanelNarrow(t *testing.T) {
 		want  []string
 	}{
 		{80, []string{
-			"● работает  marketplace → marketplace_v2   с запуска 25м0с",
-			"── репликация " + strings.Repeat("─", 66),
-			"  лаг        0с             применено до 19:37:18",
-			"  скорость   19/с           ▏▁▂▂▂▃▃▃▄▄▄▅▅▆▆▆▇▇▇██▕ 2–59/с",
-			"  применено  1 727 851      пачка 19:37:18: 1 (ins 1) в OrderEvents",
+			"● running  marketplace → marketplace_v2   uptime 25m0s",
+			"── replication " + strings.Repeat("─", 65),
+			"  lag        0s             applied up to 19:37:18",
+			"  rate       19/s           ▏▁▂▂▂▃▃▃▄▄▄▅▅▆▆▆▇▇▇██▕ 2–59/s",
+			"  applied    1 727 851      batch 19:37:18: 1 (ins 1) in OrderEvents",
 			"  DDL        11:40:02       createIndexes marketplace.OrderItems (slug_1)",
-			"── трафик " + strings.Repeat("─", 70),
-			"  источник   ↓ 4.1 KiB/с    ▏                   █▕ всего ↓ 881 MiB ↑ 2.7 MiB",
-			"  цель       ↑ 3.8 KiB/с    ▏                   █▕ всего ↑ 278 MiB ↓ 36.3 MiB",
-			"  машина     процессов 1, активно 1 · на 19:36  всего ↓ 881 MiB ↑ 277.9 MiB",
-			"ошибка: write failed: connection reset by peer while applying batch to collecti…",
+			"── traffic " + strings.Repeat("─", 69),
+			"  source     ↓ 4.1 KiB/s    ▏                   █▕ total ↓ 881 MiB ↑ 2.7 MiB",
+			"  target     ↑ 3.8 KiB/s    ▏                   █▕ total ↑ 278 MiB ↓ 36.3 MiB",
+			"  machine    processes 1, active 1 · at 19:36  total ↓ 881 MiB ↑ 277.9 MiB",
+			"error: write failed: connection reset by peer while applying batch to collectio…",
 		}},
 		{60, []string{
-			"● работает  marketplace → marketplace_v2   с запуска 25м0с",
-			"── репликация " + strings.Repeat("─", 46),
-			"  лаг        0с             применено до 19:37:18",
-			"  скорость   19/с           ▏▁▂▂▂▃▃▃▄▄▄▅▅▆▆▆▇▇▇██▕ 2–59/с",
-			"  применено  1 727 851      пачка 19:37:18: 1 (ins 1) в Ord…",
+			"● running  marketplace → marketplace_v2   uptime 25m0s",
+			"── replication " + strings.Repeat("─", 45),
+			"  lag        0s             applied up to 19:37:18",
+			"  rate       19/s           ▏▁▂▂▂▃▃▃▄▄▄▅▅▆▆▆▇▇▇██▕ 2–59/s",
+			"  applied    1 727 851      batch 19:37:18: 1 (ins 1) in Or…",
 			"  DDL        11:40:02       createIndexes marketplace.Order…",
-			"── трафик " + strings.Repeat("─", 50),
-			"  источник   ↓ 4.1 KiB/с    ▏                   █▕ всего ↓ …",
-			"  цель       ↑ 3.8 KiB/с    ▏                   █▕ всего ↑ …",
-			"  машина     процессов 1, активно 1 · на 19:36  всего ↓ 881…",
-			"ошибка: write failed: connection reset by peer while applyi…",
+			"── traffic " + strings.Repeat("─", 49),
+			"  source     ↓ 4.1 KiB/s    ▏                   █▕ total ↓ …",
+			"  target     ↑ 3.8 KiB/s    ▏                   █▕ total ↑ …",
+			"  machine    processes 1, active 1 · at 19:36  total ↓ 881 …",
+			"error: write failed: connection reset by peer while applyin…",
 		}},
 		{40, []string{
-			"● работает  marketplace → marketplace_v…",
-			"── репликация " + strings.Repeat("─", 26),
-			"  лаг        0с             применено д…",
-			"  скорость   19/с           2–59/с",
-			"  применено  1 727 851      пачка 19:37…",
+			"● running  marketplace → marketplace_v2…",
+			"── replication " + strings.Repeat("─", 25),
+			"  lag        0s             applied up …",
+			"  rate       19/s           2–59/s",
+			"  applied    1 727 851      batch 19:37…",
 			"  DDL        11:40:02       createIndex…",
-			"── трафик " + strings.Repeat("─", 30),
-			"  источник   ↓ 4.1 KiB/с    всего ↓ 881…",
-			"  цель       ↑ 3.8 KiB/с    всего ↑ 278…",
-			"  машина     процессов 1, активно 1 · н…",
-			"ошибка: write failed: connection reset …",
+			"── traffic " + strings.Repeat("─", 29),
+			"  source     ↓ 4.1 KiB/s    total ↓ 881…",
+			"  target     ↑ 3.8 KiB/s    total ↑ 278…",
+			"  machine    processes 1, active 1 · at…",
+			"error: write failed: connection reset b…",
 		}},
 	} {
 		t.Run(strconv.Itoa(tc.width), func(t *testing.T) {
@@ -388,9 +388,9 @@ func TestRenderPanelNarrowCatchUp(t *testing.T) {
 		width int
 		want  string
 	}{
-		{80, "  лаг        21ч0м          ███████████░░░░░░░░░ 58% · ~7с до 0"},
-		{60, "  лаг        21ч0м          ███████████░░░░░░░░░ 58% · ~7с …"},
-		{40, "  лаг        21ч0м          58% · ~7с д…"},
+		{80, "  lag        21h0m          ███████████░░░░░░░░░ 58% · ~7s left"},
+		{60, "  lag        21h0m          ███████████░░░░░░░░░ 58% · ~7s …"},
+		{40, "  lag        21h0m          58% · ~7s l…"},
 	} {
 		t.Run(strconv.Itoa(tc.width), func(t *testing.T) {
 			v := workingView()
@@ -410,8 +410,8 @@ func TestRenderPanelNarrowMachine(t *testing.T) {
 		width int
 		want  string
 	}{
-		{40, "  машина     процессов 12, активно 3 · …"},
-		{31, "  машина     процессов 12"},
+		{40, "  machine    processes 12, active 3 · a…"},
+		{31, "  machine    processes 12"},
 	} {
 		t.Run(strconv.Itoa(tc.width), func(t *testing.T) {
 			v := workingView()
@@ -419,7 +419,7 @@ func TestRenderPanelNarrowMachine(t *testing.T) {
 
 			lines := panelLines(v, tc.width)
 
-			assert.Equal(t, tc.want, lines[len(lines)-1], "процессов — всегда, остальное — пока остаток не меньше 8")
+			assert.Equal(t, tc.want, lines[len(lines)-1], "processes are always shown, the rest while at least 8 columns remain")
 		})
 	}
 }
@@ -442,16 +442,16 @@ func TestFmtBytes(t *testing.T) {
 
 func TestFmtDuration(t *testing.T) {
 	for d, want := range map[time.Duration]string{
-		-time.Second:                    "0с",
-		0:                               "0с",
-		999 * time.Millisecond:          "0с",
-		59 * time.Second:                "59с",
-		time.Minute:                     "1м0с",
-		3*time.Minute + 5*time.Second:   "3м5с",
-		2*time.Hour + 14*time.Minute:    "2ч14м",
-		23*time.Hour + 59*time.Minute:   "23ч59м",
-		3*24*time.Hour + 2*time.Hour:    "3д2ч",
-		3*24*time.Hour + 59*time.Minute: "3д0ч",
+		-time.Second:                    "0s",
+		0:                               "0s",
+		999 * time.Millisecond:          "0s",
+		59 * time.Second:                "59s",
+		time.Minute:                     "1m0s",
+		3*time.Minute + 5*time.Second:   "3m5s",
+		2*time.Hour + 14*time.Minute:    "2h14m",
+		23*time.Hour + 59*time.Minute:   "23h59m",
+		3*24*time.Hour + 2*time.Hour:    "3d2h",
+		3*24*time.Hour + 59*time.Minute: "3d0h",
 	} {
 		assert.Equal(t, want, fmtDuration(d), "%s", d)
 	}
@@ -475,15 +475,15 @@ func TestSparkline(t *testing.T) {
 		s    series
 		want string
 	}{
-		{"пусто", seriesOf(), "                    "},
-		{"все нули", seriesOf(0, 0, 0, 0, 0, 0), "                  ▁▁"},
-		{"меньше 60 точек — пробелы слева", seriesOf(1, 1, 1, 2, 2, 2), "                  ▅█"},
-		{"60 точек — 20 колонок по 3", seriesOf(numbers(60)...), "▁▂▂▂▃▃▃▄▄▄▅▅▆▆▆▇▇▇██"},
-		{"неполная правая колонка — среднее её точек", seriesOf(2, 2, 2, 7), "                  ▃█"},
-		{"масштаб по последним 15 с — старые колонки упираются в верх",
+		{"empty", seriesOf(), "                    "},
+		{"all zeros", seriesOf(0, 0, 0, 0, 0, 0), "                  ▁▁"},
+		{"fewer than 60 points, spaces on the left", seriesOf(1, 1, 1, 2, 2, 2), "                  ▅█"},
+		{"60 points, 20 columns of 3", seriesOf(numbers(60)...), "▁▂▂▂▃▃▃▄▄▄▅▅▆▆▆▇▇▇██"},
+		{"incomplete right column is the average of its points", seriesOf(2, 2, 2, 7), "                  ▃█"},
+		{"scale from the last 15 s, old columns are capped at the top",
 			seriesOf(append(slices.Repeat([]float64{12000}, 45), 5, 5, 5, 10, 10, 10, 15, 15, 15, 20, 20, 20, 25, 25, 25)...),
 			"███████████████▂▄▅▇█"},
-		{"последние 15 с нулевые — масштаб по всему окну",
+		{"last 15 s are zero, scale from the whole window",
 			seriesOf(append(slices.Repeat([]float64{100}, 45), slices.Repeat([]float64{0}, 15)...)...),
 			"███████████████▁▁▁▁▁"},
 	} {
@@ -501,7 +501,7 @@ func TestSparklineShift(t *testing.T) {
 
 	assert.Equal(t, "▁▂▂▂▃▃▃▄▄▄▅▅▆▆▆▇▇▇██", sparkline(before))
 	assert.Equal(t, "▂▂▂▃▃▃▄▄▄▅▅▆▆▆▇▇▇██▁", sparkline(after),
-		"полные колонки сдвинулись на одну влево, новая точка — в новой колонке")
+		"full columns moved one to the left, the new point is in a new column")
 }
 
 func TestSparkColumns(t *testing.T) {
@@ -510,7 +510,7 @@ func TestSparkColumns(t *testing.T) {
 	cols := sparkColumns(s)
 
 	assert.Equal(t, []float64{5, 8, 11, 14, 17, 20, 23, 26, 29, 32, 35, 38, 41, 44, 47, 50, 53, 56, 59, 61.5}, cols,
-		"колонка точек 1–3 неполна после вытеснения и не показывается, правая — две точки")
+		"column of points 1–3 is incomplete after eviction and is not shown, the right one has two points")
 }
 
 func TestProgressBar(t *testing.T) {
@@ -521,12 +521,12 @@ func TestProgressBar(t *testing.T) {
 		{0, "░░░░░░░░░░░░░░░░░░░░"},
 		{0.2, "████░░░░░░░░░░░░░░░░"},
 		{0.58, "███████████░░░░░░░░░"},
-		{0.19999999999999996, "████░░░░░░░░░░░░░░░░"}, // 1-48/60 в float: без поправки — 3 клетки
+		{0.19999999999999996, "████░░░░░░░░░░░░░░░░"}, // 1-48/60 in float: without the correction, 3 cells
 		{1, "████████████████████"},
 		{-0.5, "░░░░░░░░░░░░░░░░░░░░"},
 		{1.5, "████████████████████"},
 	} {
-		assert.Equal(t, tc.want, progressBar(tc.frac, barCols), "доля %v", tc.frac)
+		assert.Equal(t, tc.want, progressBar(tc.frac, barCols), "share %v", tc.frac)
 	}
 }
 
@@ -536,9 +536,9 @@ func TestPad(t *testing.T) {
 		s    string
 		want string
 	}{
-		{"кириллица", "лаг", "лаг   "},
-		{"стилизованный", labelStyle.Render("лаг"), labelStyle.Render("лаг") + "   "},
-		{"шире", "скорость", "скорость"},
+		{"multi-byte", "\u043b\u0430\u0433", "\u043b\u0430\u0433   "},
+		{"styled", labelStyle.Render("\u043b\u0430\u0433"), labelStyle.Render("\u043b\u0430\u0433") + "   "},
+		{"wider", "replication", "replication"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := pad(tc.s, 6)
@@ -554,13 +554,13 @@ func TestFit(t *testing.T) {
 		n    int
 		want string
 	}{
-		{"помещается", 15, "всего ↓ 881 MiB"},
-		{"усечена", 10, "всего ↓ 8…"},
-		{"минимум", 8, "всего ↓…"},
-		{"меньше минимума", 7, ""},
+		{"fits", 15, "total ↓ 881 MiB"},
+		{"truncated", 10, "total ↓ 8…"},
+		{"minimum", 8, "total ↓…"},
+		{"below the minimum", 7, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := fit("всего ↓ 881 MiB", tc.n)
+			got := fit("total ↓ 881 MiB", tc.n)
 
 			assert.Equal(t, tc.want, got)
 		})
@@ -568,9 +568,9 @@ func TestFit(t *testing.T) {
 }
 
 func TestFitStyled(t *testing.T) {
-	s := labelStyle.Render("всего ↓ ") + "881 MiB"
+	s := labelStyle.Render("total ↓ ") + "881 MiB"
 
 	got := fit(s, 10)
 
-	assert.Equal(t, "всего ↓ 8…", ansi.ReplaceAllString(got, ""))
+	assert.Equal(t, "total ↓ 8…", ansi.ReplaceAllString(got, ""))
 }

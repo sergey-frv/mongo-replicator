@@ -14,7 +14,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
-// insertAt вставляет документ на источнике и возвращает operationTime записи.
+// insertAt inserts a document on the source and returns operationTime of the write.
 func insertAt(ctx context.Context, t *testing.T, c *mongo.Collection, id any) bson.Timestamp {
 	t.Helper()
 	sess, err := srcClient.StartSession()
@@ -25,8 +25,8 @@ func insertAt(ctx context.Context, t *testing.T, c *mongo.Collection, id any) bs
 	return *sess.OperationTime()
 }
 
-// Применённая позиция (clusterTime чекпойнта) — время токена, а не последнего
-// события: на записях только в другие базы она двигается по post-batch token.
+// The applied position (clusterTime of the checkpoint) is the time of the token, not of the last
+// event: with writes only to other databases it advances by the post-batch token.
 func TestIntegrationLagPosition(t *testing.T) {
 	db := prepare(t)
 	other := db + "_other"
@@ -40,34 +40,34 @@ func TestIntegrationLagPosition(t *testing.T) {
 	rn.waitSame(db)
 	rn.waitQuiet()
 
-	assert.False(t, rn.ckptTime().Before(own), "чекпойнт %v позади записи %v", rn.ckptTime(), own)
+	assert.False(t, rn.ckptTime().Before(own), "checkpoint %v is behind the write %v", rn.ckptTime(), own)
 
-	// новый контекст: прежний мог истратиться на waitSame и waitQuiet
+	// a new context: the previous one could have been used up by waitSame and waitQuiet
 	ctx, cancel = context.WithTimeout(context.Background(), 2*waitTimeout)
 	defer cancel()
 
-	// время источника для лага: ping с правами на одну базу
+	// source time for the lag: ping with permissions on a single database
 	now, err := rn.r.srcTime(ctx)
 
 	require.NoError(t, err)
-	assert.False(t, now.Before(own), "время источника %v позади записи %v", now, own)
+	assert.False(t, now.Before(own), "source time %v is behind the write %v", now, own)
 
 	n := rn.r.Applied()
 	foreign := insertAt(ctx, t, srcClient.Database(other).Collection("c"), int32(1))
 	rn.waitUntil(func(c *assert.CollectT) error {
-		ck, err := rn.r.loadCheckpoint(ctx) // читает только dst: безопасно во время Run
+		ck, err := rn.r.loadCheckpoint(ctx) // reads only dst: safe while Run is working
 		if err != nil {
 			return err
 		}
-		assert.False(c, ck.ClusterTime.Before(foreign), "применённая позиция %v", ck.ClusterTime)
+		assert.False(c, ck.ClusterTime.Before(foreign), "applied position %v", ck.ClusterTime)
 		return nil
-	}, "применённая позиция не дошла до записи в другую базу %v", foreign)
+	}, "applied position did not reach the write to the other database %v", foreign)
 
-	assert.Equal(t, n, rn.r.Applied(), "событие другой базы применено")
+	assert.Equal(t, n, rn.r.Applied(), "event of another database was applied")
 }
 
-// При ровном потоке чаще maxAwaitTime (1 с) пустых getMore нет: пачка должна
-// писаться по вычитанному ответу сервера, а не ждать BatchSize событий.
+// With a steady flow more frequent than maxAwaitTime (1 s) there are no empty getMores: a batch
+// must be written when the server response has been read to the end, not wait for BatchSize events.
 func TestIntegrationSteadyTrafficBoundedLag(t *testing.T) {
 	db := prepare(t)
 	rn := start(t, Config{StartTS: srcNow(t), BatchSize: 1000, DB: db})
@@ -90,7 +90,7 @@ func TestIntegrationSteadyTrafficBoundedLag(t *testing.T) {
 				writeErr = err
 				return
 			}
-			time.Sleep(200 * time.Millisecond) // темп нагрузки: вставка раз в 200 мс, чаще maxAwaitTime
+			time.Sleep(200 * time.Millisecond) // load rate: an insert every 200 ms, more often than maxAwaitTime
 		}
 	}()
 	stopWrites := func() {
@@ -103,20 +103,20 @@ func TestIntegrationSteadyTrafficBoundedLag(t *testing.T) {
 	}
 	defer stopWrites()
 
-	// записи идут каждые 200 мс и не прекращаются: цель обязана догонять на ходу
+	// writes come every 200 ms and do not stop: the target has to catch up on the move
 	dstItems := dstClient.Database(db).Collection("items")
 	require.Eventually(t, func() bool {
 		n, err := dstItems.CountDocuments(ctx, bson.D{})
 		return err == nil && n >= 5
-	}, 5*time.Second, pollEvery, "при непрерывном потоке цель не получила ни одной пачки")
+	}, 5*time.Second, pollEvery, "the target got no batch while the stream was continuous")
 
 	stopWrites()
-	require.NoError(t, writeErr, "запись на источник")
+	require.NoError(t, writeErr, "write to the source")
 	rn.waitSame(db)
 }
 
-// update большого документа: fullDocument (~9 МБ) + updateDescription (~8 МБ)
-// превысили бы 16 МБ; поток убирает updateDescription, и событие проходит.
+// An update of a large document: fullDocument (~9 MB) + updateDescription (~8 MB) would exceed 16
+// MB; the stream removes updateDescription, and the event passes.
 func TestIntegrationLargeUpdateEvent(t *testing.T) {
 	db := prepare(t)
 	rn := start(t, Config{StartTS: srcNow(t), BatchSize: 1000, DB: db})

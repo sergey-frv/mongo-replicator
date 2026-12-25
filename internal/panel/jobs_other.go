@@ -2,6 +2,5 @@
 
 package panel
 
-// jobControl — проверка управления заданиями есть только для Linux; без неё Ctrl+Z
-// игнорируется.
+// jobControl: the check of job control exists only for Linux; without it Ctrl+Z is ignored.
 func jobControl() bool { return false }

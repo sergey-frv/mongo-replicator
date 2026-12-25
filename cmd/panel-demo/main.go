@@ -1,9 +1,8 @@
-// panel-demo — панель статуса mongo-replicator на мок-данных, без кластеров: запуск,
-// догон с лагом больше суток и медленным хвостом с 30-й секунды, ровный поток с
-// 90-й, повтор на 100-й секунде, DDL и WARN над панелью. Панель, выбор ввода и
-// клавиши — те же, что в mongo-replicator: Ctrl+C — остановка с итоговым кадром,
-// Ctrl+Z — приостановка (fg — продолжить), Ctrl+\ — дамп горутин, прочие клавиши
-// игнорируются.
+// panel-demo is the status panel of mongo-replicator on mock data, without clusters: start,
+// catch-up with a lag of more than a day and a slow tail from second 30, a steady stream from
+// second 90, a retry at second 100, DDL and WARN above the panel. The panel, the choice of input
+// and the keys are the same as in mongo-replicator: Ctrl+C is a stop with a final frame, Ctrl+Z is
+// suspension (fg to continue), Ctrl+\ is a goroutine dump, other keys are ignored.
 package main
 
 import (
@@ -22,8 +21,8 @@ import (
 )
 
 func main() {
-	if !term.IsTerminal(int(os.Stdout.Fd())) { //nolint:gosec // дескриптор stdout помещается в int
-		fmt.Fprintln(os.Stderr, "panel-demo: stdout не терминал — панель не нужна")
+	if !term.IsTerminal(int(os.Stdout.Fd())) { //nolint:gosec // the stdout descriptor fits into int
+		fmt.Fprintln(os.Stderr, "panel-demo: stdout is not a terminal, the panel is not needed")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -35,7 +34,7 @@ func main() {
 	console, stopP, killP := panel.Start(demo.status, os.Stdout, in, panel.SignalSelf)
 	log.Logger = zerolog.New(zerolog.ConsoleWriter{Out: console, TimeFormat: "15:04:05"}).
 		With().Timestamp().Logger()
-	// паника в основной горутине не оставит терминал под панелью
+	// a panic in the main goroutine will not leave the terminal under the panel
 	defer func() {
 		if rec := recover(); rec != nil {
 			killP()
@@ -44,7 +43,7 @@ func main() {
 		}
 	}()
 	if in == nil {
-		log.Warn().Msg("клавиатура не читается: нет терминала ввода на переднем плане")
+		log.Warn().Msg("keyboard is not read: no input terminal in the foreground")
 	}
 
 	t := time.NewTicker(200 * time.Millisecond)
@@ -55,10 +54,10 @@ func main() {
 			demo.stopped()
 			stopP()
 			closeIn()
-			fmt.Printf("остановлен по сигналу; применено %d (демо)\n", demo.status().Applied)
+			fmt.Printf("stopped by signal; applied %d (demo)\n", demo.status().Applied)
 			return
 		case now := <-t.C:
-			// WARN — после step: step держит мьютекс, нужный панели
+			// WARN comes after step: step holds the mutex that the panel needs
 			for _, w := range demo.step(now) {
 				log.Warn().Msg(w)
 			}

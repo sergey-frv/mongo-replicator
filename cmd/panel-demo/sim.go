@@ -9,20 +9,20 @@ import (
 	"github.com/sergey-frv/mongo-replicator/internal/traffic"
 )
 
-// Тексты WARN сценария.
+// The WARN texts of the scenario.
 const (
-	retryWarn = "ошибка репликации, повтор (демо)"
-	collWarn  = "marketplace.links: коллекция создана без опций источника, проверьте вручную (демо)"
-	retryErr  = "bulk write в marketplace.links: connection reset by peer (демо)"
+	retryWarn = "replication failed, retrying (demo)"
+	collWarn  = "marketplace.links: collection created without the source options, check it manually (demo)"
+	retryErr  = "bulk write to marketplace.links: connection reset by peer (demo)"
 )
 
-// sim — мок-статус: запуск, догон с лагом больше суток, медленный хвост догона
-// (с 30-й секунды лаг идёт от 2 мин к 0 за 60 с), ровный поток с 90-й секунды,
-// повтор на 100–110-й секунде. Значения — функции времени с запуска, без случайности.
+// sim is a mock status: start, catch-up with a lag of more than a day, a slow tail of catch-up
+// (from second 30 the lag goes from 2 min to 0 in 60 s), a steady stream from second 90, a retry at
+// seconds 100–110. The values are functions of the time since the start, without randomness.
 type sim struct {
 	mu       sync.Mutex
 	st       replicator.Status
-	lastWarn time.Time // последний периодический WARN; нулевое — не было
+	lastWarn time.Time // the last periodic WARN; zero means there was none
 }
 
 func newSim(start time.Time) *sim {
@@ -44,16 +44,16 @@ func (s *sim) stopped() {
 	s.st.State = replicator.StateStopped
 }
 
-// step продвигает сценарий к now (шаг — 200 мс) и возвращает тексты WARN. Сам не
-// логирует: лог панели отправляет строку в цикл событий bubbletea и ждёт его, а
-// цикл на тике ждёт s.mu в status — запись под s.mu была бы взаимоблокировкой.
+// step moves the scenario to now (the step is 200 ms) and returns the WARN texts. It does not log
+// by itself: the panel log sends a line to the bubbletea event loop and waits for it, and the loop
+// on a tick waits for s.mu in status, so a write under s.mu would be a deadlock.
 func (s *sim) step(now time.Time) (warns []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	up := now.Sub(s.st.Started)
 	switch {
 	case up < 2*time.Second:
-		return nil // «запуск»: поток ещё не открыт
+		return nil // "starting": the stream is not open yet
 	case up >= 100*time.Second && up < 110*time.Second:
 		if s.st.State != replicator.StateRetry {
 			s.st.State, s.st.Retry, s.st.LastErr = replicator.StateRetry, 1, retryErr
@@ -63,11 +63,11 @@ func (s *sim) step(now time.Time) (warns []string) {
 	}
 	s.st.State, s.st.Retry, s.st.LastErr = replicator.StateRunning, 0, ""
 
-	// догон: лаг 28 ч тает к 30-й секунде, хвост — от 2 мин к 0 к 90-й секунде
-	// (полоса, оценка и выход ниже 10 с), затем ровный поток с лагом 0–1,5 с. Хвост
-	// дольше окна оценки (30 с) — с 60-й секунды в окне только его точки и оценка
-	// осмысленна; скорость в хвосте близка к потоку — к повтору хвост ещё в окне
-	// графиков, и провал на нём виден
+	// catch-up: a lag of 28 h melts away by second 30, the tail goes from 2 min to 0 by second 90
+	// (the bar, the estimate and the exit below 10 s), then a steady stream with a lag of 0–1.5 s.
+	// The tail is longer than the estimate window (30 s): from second 60 only its points are in the
+	// window and the estimate makes sense; the rate in the tail is close to the stream, because by
+	// the retry the tail is still in the window of the graphs, and the dip is visible on it
 	sec := int(up / time.Second)
 	catchUp, tail := 28*time.Hour-up*3360, (90*time.Second-up)*2
 	var lag time.Duration
@@ -80,8 +80,8 @@ func (s *sim) step(now time.Time) (warns []string) {
 	default:
 		lag, rate = time.Duration(sec%16)*100*time.Millisecond, 5+float64(sec%21)
 	}
-	// операций за шаг 200 мс; n — то же для байт трафика: из float, не uint64(ops) —
-	// на такой конверсии range-анализ gosec падает («not an Int»)
+	// operations per step of 200 ms; n is the same for the bytes of traffic: from float, not
+	// uint64(ops), because the range analysis of gosec crashes on such a conversion ("not an Int")
 	perStep := rate / 5
 	ops, n := int(perStep)+1, uint64(perStep)+1
 	s.st.Applied += int64(ops)

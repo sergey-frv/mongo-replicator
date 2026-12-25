@@ -20,103 +20,105 @@ import (
 	"github.com/sergey-frv/mongo-replicator/internal/replicator"
 )
 
-// codeNamespaceNotFound — коллекция удалена между listCollections и listIndexes.
+// codeNamespaceNotFound means that the collection was dropped between listCollections and
+// listIndexes.
 const codeNamespaceNotFound = 26
 
-// Служебные поля, которые сервер заполняет сам и которые между кластерами
-// различаются всегда, и поля, зависящие от версии сервера. Список пополняется
-// по результату первого --schema-only на стенде.
+// Internal fields that the server fills in itself and that always differ between clusters, and
+// fields that depend on the server version. The list is extended based on the result of the first
+// --schema-only on the stand.
 var (
-	// info коллекции: uuid у каждой своя, readOnly — режим узла
+	// collection info: every collection has its own uuid, readOnly is the mode of the node
 	infoDropFields = []string{"uuid", "readOnly"}
-	// спецификация индекса: v — версия формата индекса, ns — только у старых серверов
+	// index specification: v is the version of the index format, ns exists only on old servers
 	indexDropFields = []string{"v", "ns"}
-	// collation (в опциях коллекции и в индексе): version — версия ICU сервера
+	// collation (in the collection options and in an index): version is the ICU version of the server
 	collationDropFields = []string{"version"}
 )
 
-// SchemaDiff — расхождение схемы одной коллекции или view.
+// SchemaDiff is a schema mismatch of one collection or view.
 type SchemaDiff struct {
-	NS     string // пространство имён источника
+	NS     string // namespace of the source
 	Reason string
-	// Known — известное ограничение, а не дефект: коллекция создана после
-	// начала сверки, а опции create репликатор не переносит (view не создаёт).
+	// Known means a known limitation, not a defect: the collection was created after the start of
+	// the verification, and the replicator does not carry over the options of create (and does not
+	// create a view).
 	Known bool
 }
 
-// collSchema — нормализованная коллекция: верхнеуровневые поля документов
-// отсортированы, служебные и версионные поля убраны.
+// collSchema is a normalized collection: the top-level fields of the documents are sorted, the
+// internal and version fields are removed.
 type collSchema struct {
 	typ     string              // collection, view
-	options bson.Raw            // options из listCollections
-	info    bson.Raw            // info из listCollections без infoDropFields
-	indexes map[string]bson.Raw // по имени индекса; у view индексов нет
+	options bson.Raw            // options from listCollections
+	info    bson.Raw            // info from listCollections without infoDropFields
+	indexes map[string]bson.Raw // by index name; a view has no indexes
 }
 
-// collInfo — коллекция из listCollections и её индексы из listIndexes, как их
-// вернул сервер.
+// collInfo is a collection from listCollections and its indexes from listIndexes, as the server
+// returned them.
 type collInfo struct {
 	spec    bson.Raw
 	indexes []bson.Raw
 }
 
-// checkSchema сверяет схему базы srcDB источника и dstDB цели: коллекции, их
-// тип, опции и индексы, views. created — коллекции, созданные в потоке после
-// начала сверки: расхождение их опций — известное ограничение. Расхождения —
-// по пространствам имён источника в порядке имён.
+// checkSchema compares the schema of the source database srcDB and the target database dstDB: the
+// collections, their type, options and indexes, and the views. created holds the collections
+// created in the stream after the start of the verification: a mismatch of their options is a known
+// limitation. The mismatches are listed by source namespaces in the order of names.
 func checkSchema(ctx context.Context, src, dst *mongo.Client, srcDB, dstDB string, created map[string]bool) ([]SchemaDiff, error) {
 	srcSchema, err := readSchema(ctx, src, srcDB)
 	if err != nil {
-		return nil, fmt.Errorf("схема источника: %w", err)
+		return nil, fmt.Errorf("source schema: %w", err)
 	}
 	dstSchema, err := readSchema(ctx, dst, dstDB)
 	if err != nil {
-		return nil, fmt.Errorf("схема цели: %w", err)
+		return nil, fmt.Errorf("target schema: %w", err)
 	}
 	return compareSchema(srcDB, srcSchema, dstSchema, created), nil
 }
 
-// schemaTries — попыток итоговой сверки схемы по чекпойнту.
+// schemaTries is the number of attempts of the final schema check after the checkpoint.
 const schemaTries = 3
 
-// finalSchema — итоговая сверка схемы. Расхождение может быть лагом
-// репликатора: DDL источника, которую он ещё не применил. Поэтому при
-// расхождении схема сверяется заново по чекпойнту (schemaAfterCkpt). Не вышло
-// (чекпойнт не дошёл до схемы источника, она менялась, ошибка чтения) — WARN и
-// расхождения первого чтения.
+// finalSchema is the final schema check. A mismatch may be a lag of the replicator: DDL of the
+// source that it has not applied yet. So on a mismatch the schema is checked again after the
+// checkpoint (schemaAfterCkpt). If that did not work out (the checkpoint did not reach the source
+// schema, the schema was changing, a read error), the result is a WARN and the mismatches of the
+// first read.
 func (v *Verifier) finalSchema(ctx context.Context) ([]SchemaDiff, error) {
 	diffs, err := checkSchema(ctx, v.src, v.dst, v.cfg.DB, v.cfg.DstDB, v.created)
 	if err != nil || !slices.ContainsFunc(diffs, func(d SchemaDiff) bool { return !d.Known }) {
 		return diffs, err
 	}
-	log.Info().Msg("схема: расхождения, сверяю заново, когда чекпойнт пройдёт схему источника")
+	log.Info().Msg("schema: mismatches found, checking again when the checkpoint passes the source schema")
 	for range schemaTries {
 		settled, ok, err := v.schemaAfterCkpt(ctx)
 		if err != nil {
-			log.Warn().Err(err).Msg("схема: повторная сверка по чекпойнту не выполнена")
+			log.Warn().Err(err).Msg("schema: recheck failed")
 			break
 		}
 		if ok {
 			return settled, nil
 		}
 	}
-	log.Warn().Msg("схема: расхождения могут быть лагом репликатора — перепроверьте: mongo-replicator verify --schema-only")
+	log.Warn().Msg("schema: mismatches may be caused by the replicator lag, recheck: mongo-replicator verify --schema-only")
 	return diffs, nil
 }
 
-// schemaAfterCkpt читает схему источника, ждёт, пока чекпойнт пройдёт время
-// источника после чтения (репликатор применил всю DDL, которую чтение видело),
-// читает схему цели и снова источника. ok=false — схема источника между
-// чтениями изменилась: DDL этого окна цель могла уже применить, а первое
-// чтение источника её не видело.
+// schemaAfterCkpt reads the source schema, waits until the checkpoint passes the source time after
+// the read (the replicator has applied all the DDL that the read saw), reads the target schema and
+// then the source schema again. ok=false means that the source schema changed between the reads:
+// the target could have already applied the DDL of this window, while the first read of the source
+// did not see it.
 func (v *Verifier) schemaAfterCkpt(ctx context.Context) (_ []SchemaDiff, ok bool, err error) {
 	before, err := readSchema(ctx, v.src, v.cfg.DB)
 	if err != nil {
-		return nil, false, fmt.Errorf("схема источника: %w", err)
+		return nil, false, fmt.Errorf("source schema: %w", err)
 	}
 	ts, err := srcTime(ctx, v.src)
 	if err != nil {
-		return nil, false, fmt.Errorf("время источника: %w", err)
+		return nil, false, fmt.Errorf("source time: %w", err)
 	}
 	err = v.waitCkptAfter(ctx, ts)
 	if err != nil {
@@ -124,11 +126,11 @@ func (v *Verifier) schemaAfterCkpt(ctx context.Context) (_ []SchemaDiff, ok bool
 	}
 	dstSchema, err := readSchema(ctx, v.dst, v.cfg.DstDB)
 	if err != nil {
-		return nil, false, fmt.Errorf("схема цели: %w", err)
+		return nil, false, fmt.Errorf("target schema: %w", err)
 	}
 	after, err := readSchema(ctx, v.src, v.cfg.DB)
 	if err != nil {
-		return nil, false, fmt.Errorf("схема источника: %w", err)
+		return nil, false, fmt.Errorf("source schema: %w", err)
 	}
 	if len(compareSchema(v.cfg.DB, before, after, nil)) > 0 {
 		return nil, false, nil
@@ -136,8 +138,8 @@ func (v *Verifier) schemaAfterCkpt(ctx context.Context) (_ []SchemaDiff, ok bool
 	return compareSchema(v.cfg.DB, after, dstSchema, v.created), true, nil
 }
 
-// waitCkptAfter опрашивает чекпойнт раз в pollEvery, пока его позиция не станет
-// строго позже ts (применено всё до ts включительно).
+// waitCkptAfter polls the checkpoint every pollEvery until its position becomes strictly later than
+// ts (everything up to and including ts is applied).
 func (v *Verifier) waitCkptAfter(ctx context.Context, ts bson.Timestamp) error {
 	t := time.NewTicker(pollEvery)
 	defer t.Stop()
@@ -151,14 +153,14 @@ func (v *Verifier) waitCkptAfter(ctx context.Context, ts bson.Timestamp) error {
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("чекпойнт не прошёл время источника: %w", ctx.Err())
+			return fmt.Errorf("checkpoint did not pass the source time: %w", ctx.Err())
 		case <-t.C:
 		}
 	}
 }
 
-// readSchema читает с primary коллекции базы db (без system.* и служебной
-// коллекции чекпойнта) и индексы каждой обычной коллекции.
+// readSchema reads from the primary the collections of the database db (without system.* and the
+// reserved checkpoint collection) and the indexes of every ordinary collection.
 func readSchema(ctx context.Context, c *mongo.Client, db string) (map[string]collSchema, error) {
 	d := c.Database(db, options.Database().SetReadPreference(readpref.Primary()))
 	cur, err := d.ListCollections(ctx, bson.M{
@@ -179,7 +181,7 @@ func readSchema(ctx context.Context, c *mongo.Client, db string) (map[string]col
 			ci.indexes, err = listIndexes(ctx, d.Collection(name))
 			var se mongo.ServerError
 			if errors.As(err, &se) && se.HasErrorCode(codeNamespaceNotFound) {
-				continue // удалена после listCollections: её уже нет
+				continue // dropped after listCollections: it no longer exists
 			}
 			if err != nil {
 				return nil, fmt.Errorf("listIndexes %s: %w", name, err)
@@ -200,8 +202,8 @@ func listIndexes(ctx context.Context, coll *mongo.Collection) ([]bson.Raw, error
 	return specs, err
 }
 
-// normalize приводит ответы listCollections и listIndexes к виду для сравнения.
-// idIndex из listCollections не нужен: индекс _id_ есть в listIndexes.
+// normalize brings the responses of listCollections and listIndexes to a form for comparison.
+// idIndex from listCollections is not needed: the index _id_ is in listIndexes.
 func normalize(colls []collInfo) (map[string]collSchema, error) {
 	out := make(map[string]collSchema, len(colls))
 	for _, ci := range colls {
@@ -217,7 +219,7 @@ func normalize(colls []collInfo) (map[string]collSchema, error) {
 		s := collSchema{typ: c.Type, indexes: make(map[string]bson.Raw, len(ci.indexes))}
 		var err error
 		if s.options, err = normalizeDoc(c.Options); err != nil {
-			return nil, fmt.Errorf("опции %s: %w", c.Name, err)
+			return nil, fmt.Errorf("options of %s: %w", c.Name, err)
 		}
 		if s.info, err = normalizeDoc(c.Info, infoDropFields...); err != nil {
 			return nil, fmt.Errorf("info %s: %w", c.Name, err)
@@ -225,7 +227,7 @@ func normalize(colls []collInfo) (map[string]collSchema, error) {
 		for _, spec := range ci.indexes {
 			name, _ := spec.Lookup("name").StringValueOK()
 			if s.indexes[name], err = normalizeDoc(spec, indexDropFields...); err != nil {
-				return nil, fmt.Errorf("индекс %s.%s: %w", c.Name, name, err)
+				return nil, fmt.Errorf("index %s.%s: %w", c.Name, name, err)
 			}
 		}
 		out[c.Name] = s
@@ -233,10 +235,10 @@ func normalize(colls []collInfo) (map[string]collSchema, error) {
 	return out, nil
 }
 
-// normalizeDoc убирает верхнеуровневые поля drop и сортирует оставшиеся по
-// имени; во вложенном collation убирает collationDropFields. Порядок полей
-// глубже не трогается: в ключе индекса и в pipeline он значим. Пустой doc
-// (поля нет в ответе) — пустой документ.
+// normalizeDoc removes the top-level fields drop and sorts the remaining ones by name; in a nested
+// collation it removes collationDropFields. The order of deeper fields is not touched: it is
+// significant in an index key and in a pipeline. An empty doc (the field is not in the response)
+// gives an empty document.
 func normalizeDoc(doc bson.Raw, drop ...string) (bson.Raw, error) {
 	if len(doc) == 0 {
 		return bson.Marshal(bson.D{})
@@ -262,7 +264,7 @@ func normalizeDoc(doc bson.Raw, drop ...string) (bson.Raw, error) {
 	return bson.Marshal(d)
 }
 
-// withoutFields — документ doc без полей drop, порядок остальных сохраняется.
+// withoutFields returns the document doc without the fields drop, the order of the others is preserved.
 func withoutFields(doc bson.Raw, drop []string) (bson.RawValue, error) {
 	els, err := doc.Elements()
 	if err != nil {
@@ -278,7 +280,7 @@ func withoutFields(doc bson.Raw, drop []string) (bson.RawValue, error) {
 	return bson.RawValue{Type: bson.TypeEmbeddedDocument, Value: b}, err
 }
 
-// compareSchema сравнивает нормализованные схемы; ns расхождений — в базе srcDB.
+// compareSchema compares normalized schemas; the ns of the mismatches is in the database srcDB.
 func compareSchema(srcDB string, src, dst map[string]collSchema, created map[string]bool) []SchemaDiff {
 	var diffs []SchemaDiff
 	for _, name := range unionKeys(src, dst) {
@@ -287,10 +289,10 @@ func compareSchema(srcDB string, src, dst map[string]collSchema, created map[str
 		d, inDst := dst[name]
 		switch {
 		case !inDst:
-			// view в потоке репликатор не создаёт
-			diffs = append(diffs, SchemaDiff{NS: ns, Reason: "нет на цели", Known: created[name] && s.typ == "view"})
+			// the replicator does not create a view that appears in the stream
+			diffs = append(diffs, SchemaDiff{NS: ns, Reason: "missing on the target", Known: created[name] && s.typ == "view"})
 		case !inSrc:
-			diffs = append(diffs, SchemaDiff{NS: ns, Reason: "лишняя на цели"})
+			diffs = append(diffs, SchemaDiff{NS: ns, Reason: "extra on the target"})
 		default:
 			diffs = append(diffs, compareColl(ns, s, d, created[name])...)
 		}
@@ -298,14 +300,14 @@ func compareSchema(srcDB string, src, dst map[string]collSchema, created map[str
 	return diffs
 }
 
-// compareColl сравнивает одну коллекцию, есть на обеих сторонах. created —
-// коллекция создана в потоке: расхождение типа и опций — известное ограничение,
-// индексы репликатор переносит, и их расхождение — дефект.
+// compareColl compares one collection that exists on both sides. created means that the collection
+// was created in the stream: a mismatch of the type and options is a known limitation; the
+// replicator carries over indexes, and a mismatch of them is a defect.
 func compareColl(ns string, s, d collSchema, created bool) []SchemaDiff {
 	var diffs []SchemaDiff
 	if s.typ != d.typ {
 		return append(diffs, SchemaDiff{NS: ns, Known: created,
-			Reason: fmt.Sprintf("тип различается: источник %s, цель %s", s.typ, d.typ)})
+			Reason: fmt.Sprintf("type differs: source %s, target %s", s.typ, d.typ)})
 	}
 	fields := diffFields(s.options, d.options)
 	for _, f := range diffFields(s.info, d.info) {
@@ -313,7 +315,7 @@ func compareColl(ns string, s, d collSchema, created bool) []SchemaDiff {
 	}
 	if len(fields) > 0 {
 		diffs = append(diffs, SchemaDiff{NS: ns, Known: created,
-			Reason: "опции различаются: " + strings.Join(fields, ", ")})
+			Reason: "options differ: " + strings.Join(fields, ", ")})
 	}
 
 	for _, name := range unionKeys(s.indexes, d.indexes) {
@@ -322,20 +324,20 @@ func compareColl(ns string, s, d collSchema, created bool) []SchemaDiff {
 		reason := ""
 		switch {
 		case !inDst:
-			reason = "нет на цели"
+			reason = "missing on the target"
 		case !inSrc:
-			reason = "лишний на цели"
+			reason = "extra on the target"
 		case !bytes.Equal(si, di):
-			reason = "различается: " + strings.Join(diffFields(si, di), ", ")
+			reason = "differs: " + strings.Join(diffFields(si, di), ", ")
 		default:
 			continue
 		}
-		diffs = append(diffs, SchemaDiff{NS: ns, Reason: "индекс " + name + ": " + reason})
+		diffs = append(diffs, SchemaDiff{NS: ns, Reason: "index " + name + ": " + reason})
 	}
 	return diffs
 }
 
-// unionKeys — имена из обеих карт по порядку.
+// unionKeys returns the names from both maps in order.
 func unionKeys[V any](a, b map[string]V) []string {
 	names := slices.Collect(maps.Keys(a))
 	for k := range b {

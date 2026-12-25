@@ -9,16 +9,16 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// batch копит операции по коллекциям. Порядок внутри коллекции сохраняется,
-// между коллекциями он не важен.
+// batch accumulates operations by collection. The order within a collection is preserved, between
+// collections it does not matter.
 type batch struct {
 	order  []namespace
 	ops    map[namespace][]mongo.WriteModel
 	n      int
-	counts OpCounts // по видам событий: модели insert/update/replace одинаковые (replace-upsert)
+	counts OpCounts // by event kind: the models of insert/update/replace are the same (replace-upsert)
 }
 
-// add добавляет операцию события op (insert, update, replace, delete).
+// add adds the operation of an event op (insert, update, replace, delete).
 func (b *batch) add(ns namespace, op string, m mongo.WriteModel) {
 	if b.ops == nil {
 		b.ops = make(map[namespace][]mongo.WriteModel)
@@ -40,17 +40,17 @@ func (b *batch) add(ns namespace, op string, m mongo.WriteModel) {
 	}
 }
 
-// flush применяет накопленные операции на цели.
+// flush applies the accumulated operations on the target.
 func (r *Replicator) flush(ctx context.Context) error {
 	for _, ns := range r.pending.order {
-		// перед каждой коллекцией: пачка по многим коллекциям пишется долго
+		// before each collection: writing a batch that spans many collections takes long
 		if err := r.checkLease(); err != nil {
 			return err
 		}
 		_, err := r.dst.Database(r.cfg.DstDB).Collection(ns.Coll).
 			BulkWrite(ctx, r.pending.ops[ns], options.BulkWrite().SetOrdered(true))
 		if err != nil {
-			return fmt.Errorf("bulk write в %s: %w", r.nsName(ns), err)
+			return fmt.Errorf("bulk write to %s: %w", r.nsName(ns), err)
 		}
 	}
 	r.applied.Add(int64(r.pending.n))
@@ -61,15 +61,15 @@ func (r *Replicator) flush(ctx context.Context) error {
 	return nil
 }
 
-// dstNS — namespace цели для коллекции источника.
+// dstNS is the target namespace for a source collection.
 func (r *Replicator) dstNS(ns namespace) namespace {
 	return namespace{DB: r.cfg.DstDB, Coll: ns.Coll}
 }
 
-// nsName — ns источника для ошибок, при другой базе цели — с ns цели.
+// nsName is the source ns for errors; if the target database is different, with the target ns.
 func (r *Replicator) nsName(ns namespace) string {
 	if r.cfg.DstDB == r.cfg.DB {
 		return ns.String()
 	}
-	return ns.String() + " (на цели " + r.dstNS(ns).String() + ")"
+	return ns.String() + " (on the target " + r.dstNS(ns).String() + ")"
 }

@@ -24,23 +24,24 @@ func TestPanelUpdate(t *testing.T) {
 		return replicator.Status{Applied: int64(n), Traffic: traffic.Info{SrcIn: uint64(n)}}
 	})
 	m.now = clockSeq(clock(12, 0, 0), clock(12, 0, 1))
-	assert.True(t, m.prevAt.IsZero(), "до первого тика предыдущего снимка нет")
+	assert.True(t, m.prevAt.IsZero(), "no previous snapshot before the first tick")
 
 	_, cmd := m.Update(tickMsg{})
-	require.NotNil(t, cmd, "тик планирует следующий")
+	require.NotNil(t, cmd, "tick schedules the next one")
 	assert.Equal(t, int64(2), m.st.Applied)
-	assert.Equal(t, clock(12, 0, 0), m.at, "время снимка — по часам панели при обработке тика")
+	assert.Equal(t, clock(12, 0, 0), m.at, "snapshot time comes from the panel clock when the tick is handled")
 	assert.Equal(t, uint64(1), m.prevSt.Traffic.SrcIn)
 	assert.False(t, m.prevAt.IsZero())
 
 	_, cmd = m.Update(finalMsg{})
-	assert.Equal(t, int64(3), m.st.Applied, "финальный снимок")
-	assert.Equal(t, clock(12, 0, 1), m.at, "время финального снимка")
+	assert.Equal(t, int64(3), m.st.Applied, "final snapshot")
+	assert.Equal(t, clock(12, 0, 1), m.at, "time of the final snapshot")
 	require.NotNil(t, cmd)
 	assert.IsType(t, tea.QuitMsg{}, cmd())
 }
 
-// statusSeq — статусы по очереди на каждый вызов (первый — снимок newPanel), дальше — последний
+// statusSeq gives the statuses in turn, one per call (the first is the snapshot of newPanel), then
+// the last one
 func statusSeq(sts ...replicator.Status) func() replicator.Status {
 	return func() replicator.Status {
 		st := sts[0]
@@ -51,7 +52,7 @@ func statusSeq(sts ...replicator.Status) func() replicator.Status {
 	}
 }
 
-// clockSeq — часы панели: время по очереди на каждый снимок, дальше — последнее
+// clockSeq is the clock of the panel: the times in turn, one per snapshot, then the last one
 func clockSeq(ts ...time.Time) func() time.Time {
 	return func() time.Time {
 		at := ts[0]
@@ -68,7 +69,7 @@ func TestPanelWindowSize(t *testing.T) {
 
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
 
-	assert.Equal(t, 80, before, "до сообщения — ширина по умолчанию")
+	assert.Equal(t, 80, before, "default width before the message")
 	assert.Equal(t, 40, m.width)
 	assertWithin(t, 40, strings.Split(ansi.ReplaceAllString(m.View().Content, ""), "\n"))
 }
@@ -82,9 +83,9 @@ func TestPanelFirstTickNoPoint(t *testing.T) {
 
 	m.Update(tickMsg{})
 
-	assert.Empty(t, m.rate.values(), "скорость")
-	assert.Empty(t, m.srcIn.values(), "источник")
-	assert.Empty(t, m.dstOut.values(), "цель")
+	assert.Empty(t, m.rate.values(), "rate")
+	assert.Empty(t, m.srcIn.values(), "source")
+	assert.Empty(t, m.dstOut.values(), "target")
 }
 
 func TestPanelTickPoints(t *testing.T) {
@@ -100,9 +101,9 @@ func TestPanelTickPoints(t *testing.T) {
 	m.Update(tickMsg{})
 	m.Update(tickMsg{})
 
-	assert.Equal(t, []float64{20, 5}, m.rate.values(), "скорость")
-	assert.Equal(t, []float64{2000, 0}, m.srcIn.values(), "источник")
-	assert.Equal(t, []float64{100, 1000}, m.dstOut.values(), "цель")
+	assert.Equal(t, []float64{20, 5}, m.rate.values(), "rate")
+	assert.Equal(t, []float64{2000, 0}, m.srcIn.values(), "source")
+	assert.Equal(t, []float64{100, 1000}, m.dstOut.values(), "target")
 }
 
 func TestPanelTickPerSecond(t *testing.T) {
@@ -116,14 +117,14 @@ func TestPanelTickPerSecond(t *testing.T) {
 	m.Update(tickMsg{})
 	m.Update(tickMsg{})
 
-	assert.Equal(t, []float64{10}, m.rate.values(), "скорость за 2 с между тиками")
-	assert.Equal(t, []float64{1000}, m.srcIn.values(), "источник за 2 с между тиками")
-	assert.Equal(t, []float64{50}, m.dstOut.values(), "цель за 2 с между тиками")
+	assert.Equal(t, []float64{10}, m.rate.values(), "rate over 2 s between ticks")
+	assert.Equal(t, []float64{1000}, m.srcIn.values(), "source over 2 s between ticks")
+	assert.Equal(t, []float64{50}, m.dstOut.values(), "target over 2 s between ticks")
 }
 
-// после Ctrl+Z ждавший тик обрабатывается через 100 с: разница — за время по часам при
-// обработке, а не за плановую секунду тика, и всплеск догона после продолжения не
-// размазывается по паузе
+// after Ctrl+Z the tick that was waiting is handled 100 s later: the difference is over the time by
+// the clock at handling, not over the planned second of the tick, and the catch-up spike after the
+// resume is not spread over the pause
 func TestPanelTickAfterSuspend(t *testing.T) {
 	m := newPanel(statusSeq(
 		replicator.Status{},
@@ -139,7 +140,7 @@ func TestPanelTickAfterSuspend(t *testing.T) {
 	m.Update(tickMsg{})
 	m.Update(tickMsg{})
 
-	assert.Equal(t, []float64{10, 0.05, 200}, m.rate.values(), "скорость: до паузы, за паузу 100 с, после неё")
+	assert.Equal(t, []float64{10, 0.05, 200}, m.rate.values(), "rate: before the pause, over the 100 s pause, after it")
 }
 
 func TestPanelTickSameTimeNoPoint(t *testing.T) {
@@ -153,9 +154,9 @@ func TestPanelTickSameTimeNoPoint(t *testing.T) {
 	m.Update(tickMsg{})
 	m.Update(tickMsg{})
 
-	assert.Empty(t, m.rate.values(), "скорость")
-	assert.Empty(t, m.srcIn.values(), "источник")
-	assert.Empty(t, m.dstOut.values(), "цель")
+	assert.Empty(t, m.rate.values(), "rate")
+	assert.Empty(t, m.srcIn.values(), "source")
+	assert.Empty(t, m.dstOut.values(), "target")
 }
 
 func TestPanelTickCountersDecrease(t *testing.T) {
@@ -169,9 +170,9 @@ func TestPanelTickCountersDecrease(t *testing.T) {
 	m.Update(tickMsg{})
 	m.Update(tickMsg{})
 
-	assert.Equal(t, []float64{0}, m.rate.values(), "скорость")
-	assert.Equal(t, []float64{0}, m.srcIn.values(), "источник")
-	assert.Equal(t, []float64{0}, m.dstOut.values(), "цель")
+	assert.Equal(t, []float64{0}, m.rate.values(), "rate")
+	assert.Equal(t, []float64{0}, m.srcIn.values(), "source")
+	assert.Equal(t, []float64{0}, m.dstOut.values(), "target")
 }
 
 func TestPanelFinalNoPoint(t *testing.T) {
@@ -186,11 +187,11 @@ func TestPanelFinalNoPoint(t *testing.T) {
 	m.Update(tickMsg{})
 
 	m.Update(finalMsg{})
-	m.Update(tickMsg{}) // тик до выхода, через секунду после финального снимка
+	m.Update(tickMsg{}) // a tick before the exit, a second after the final snapshot
 
-	assert.Equal(t, []float64{20}, m.rate.values(), "скорость")
-	assert.Equal(t, []float64{2000}, m.srcIn.values(), "источник")
-	assert.Equal(t, []float64{100}, m.dstOut.values(), "цель")
+	assert.Equal(t, []float64{20}, m.rate.values(), "rate")
+	assert.Equal(t, []float64{2000}, m.srcIn.values(), "source")
+	assert.Equal(t, []float64{100}, m.dstOut.values(), "target")
 }
 
 func TestPanelTickCatchUp(t *testing.T) {
@@ -202,12 +203,12 @@ func TestPanelTickCatchUp(t *testing.T) {
 
 	m.Update(tickMsg{})
 
-	assert.True(t, m.catchUp.active, "лаг 2м0с из статуса включает догон")
-	assert.True(t, strings.HasPrefix(ansi.ReplaceAllString(m.View().Content, ""), "◐ догоняет"),
-		"шапка панели при догоне")
+	assert.True(t, m.catchUp.active, "lag 2m0s from the status starts catch-up")
+	assert.True(t, strings.HasPrefix(ansi.ReplaceAllString(m.View().Content, ""), "◐ catching up"),
+		"panel header during catch-up")
 }
 
-// cmdMsg — сообщение команды, nil — команды нет
+// cmdMsg is the message of a command, nil means there is no command
 func cmdMsg(cmd tea.Cmd) tea.Msg {
 	if cmd == nil {
 		return nil
@@ -225,14 +226,14 @@ func TestPanelKeys(t *testing.T) {
 		wantExit   os.Signal
 	}{
 		{name: "ctrl+c", key: tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}, wantSigs: []os.Signal{os.Interrupt}},
-		{name: "ctrl+c на кириллице", key: tea.KeyPressMsg{Code: 'с', BaseCode: 'c', Mod: tea.ModCtrl},
+		{name: "ctrl+c on a Russian layout", key: tea.KeyPressMsg{Code: '\u0441', BaseCode: 'c', Mod: tea.ModCtrl},
 			wantSigs: []os.Signal{os.Interrupt}},
 		{name: "ctrl+\\", key: tea.KeyPressMsg{Code: '\\', Mod: tea.ModCtrl}, wantMsg: tea.QuitMsg{},
 			wantExit: syscall.SIGQUIT},
-		{name: "ctrl+z с управлением заданиями", key: tea.KeyPressMsg{Code: 'z', Mod: tea.ModCtrl}, jobControl: true,
+		{name: "ctrl+z with job control", key: tea.KeyPressMsg{Code: 'z', Mod: tea.ModCtrl}, jobControl: true,
 			wantMsg: tea.SuspendMsg{}},
-		{name: "ctrl+z без управления заданиями", key: tea.KeyPressMsg{Code: 'z', Mod: tea.ModCtrl}},
-		{name: "буква", key: tea.KeyPressMsg{Code: 'a', Text: "a"}},
+		{name: "ctrl+z without job control", key: tea.KeyPressMsg{Code: 'z', Mod: tea.ModCtrl}},
+		{name: "letter", key: tea.KeyPressMsg{Code: 'a', Text: "a"}},
 		{name: "enter", key: tea.KeyPressMsg{Code: tea.KeyEnter}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -243,9 +244,9 @@ func TestPanelKeys(t *testing.T) {
 
 			_, cmd := m.Update(tc.key)
 
-			assert.Equal(t, tc.wantSigs, sigs, "сигналы при нажатии")
-			assert.Equal(t, tc.wantMsg, cmdMsg(cmd), "сообщение команды")
-			assert.Equal(t, tc.wantExit, m.exitSig, "сигнал после выхода панели")
+			assert.Equal(t, tc.wantSigs, sigs, "signals on key press")
+			assert.Equal(t, tc.wantMsg, cmdMsg(cmd), "message of the command")
+			assert.Equal(t, tc.wantExit, m.exitSig, "signal after the panel exits")
 		})
 	}
 }
@@ -255,10 +256,10 @@ func TestPanelViewReportsAlternateKeys(t *testing.T) {
 
 	v := m.View()
 
-	assert.True(t, v.KeyboardEnhancements.ReportAlternateKeys, "BaseCode для Ctrl+С на кириллице")
+	assert.True(t, v.KeyboardEnhancements.ReportAlternateKeys, "BaseCode for Ctrl+C on a Russian layout")
 }
 
-// writeTimeout — Write в teaWriter должна вернуться, иначе тест падает, а не висит
+// writeTimeout: Write to teaWriter must return, otherwise the test fails instead of hanging
 func writeTimeout(t *testing.T, w teaWriter, s string) {
 	t.Helper()
 	res := make(chan error, 1)
@@ -270,7 +271,7 @@ func writeTimeout(t *testing.T, w teaWriter, s string) {
 	case err := <-res:
 		require.NoError(t, err)
 	case <-time.After(5 * time.Second):
-		require.FailNow(t, "запись в teaWriter заблокировалась")
+		require.FailNow(t, "write to teaWriter blocked")
 	}
 }
 
@@ -287,27 +288,27 @@ func TestTeaWriterAfterExit(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		require.FailNow(t, "программа не завершилась")
+		require.FailNow(t, "program did not finish")
 	}
 
-	// Run вернулся, но done писатель ещё не видит: Send после выхода — no-op
-	writeTimeout(t, teaWriter{p: p, done: make(chan struct{}), fallback: &fallback}, "до done\n")
+	// Run has returned, but the writer does not see done yet: Send after the exit is a no-op
+	writeTimeout(t, teaWriter{p: p, done: make(chan struct{}), fallback: &fallback}, "before done\n")
 	beforeDone := fallback.String()
-	writeTimeout(t, teaWriter{p: p, done: done, fallback: &fallback}, "после done\n")
+	writeTimeout(t, teaWriter{p: p, done: done, fallback: &fallback}, "after done\n")
 
-	assert.Empty(t, beforeDone, "до done запись не уходит в fallback")
-	assert.Equal(t, "после done\n", fallback.String(), "после done запись уходит в fallback")
+	assert.Empty(t, beforeDone, "before done a write does not go to fallback")
+	assert.Equal(t, "after done\n", fallback.String(), "after done a write goes to fallback")
 }
 
-// assertInOrder — строки lines есть в s после after, каждая — после предыдущей
+// assertInOrder checks that s has all of lines after the text after, each one after the previous one
 func assertInOrder(t *testing.T, s, after string, lines []string) {
 	t.Helper()
 	_, rest, ok := strings.Cut(s, after)
-	if !assert.True(t, ok, "нет %q", after) {
+	if !assert.True(t, ok, "%q not found", after) {
 		return
 	}
 	for _, line := range lines {
-		if _, rest, ok = strings.Cut(rest, line); !assert.True(t, ok, "%s — после предыдущей", line) {
+		if _, rest, ok = strings.Cut(rest, line); !assert.True(t, ok, "%s comes after the previous line", line) {
 			return
 		}
 	}
@@ -317,13 +318,13 @@ func TestStartPanel(t *testing.T) {
 	var out bytes.Buffer
 	lines := make([]string, 0, 20)
 	for i := range 20 {
-		lines = append(lines, fmt.Sprintf("WRN строка %02d", i))
+		lines = append(lines, fmt.Sprintf("WRN line %02d", i))
 	}
 	console, stop, kill := Start(func() replicator.Status {
 		return replicator.Status{DB: "src", DstDB: "dst", Lag: -1, State: replicator.StateStopped}
-	}, &out, nil, nil) // вывод не терминал: размер — по умолчанию
+	}, &out, nil, nil) // the output is not a terminal: the default size
 
-	writeTimeout(t, console.(teaWriter), "WRN над панелью\n")
+	writeTimeout(t, console.(teaWriter), "WRN above the panel\n")
 	for _, line := range lines {
 		writeTimeout(t, console.(teaWriter), line+"\n")
 	}
@@ -331,19 +332,19 @@ func TestStartPanel(t *testing.T) {
 	go func() {
 		defer close(stopped)
 		stop()
-		kill() // после stop — no-op
+		kill() // after stop it is a no-op
 	}()
 	select {
 	case <-stopped:
 	case <-time.After(5 * time.Second):
-		require.FailNow(t, "панель не остановилась")
+		require.FailNow(t, "panel did not stop")
 	}
-	writeTimeout(t, console.(teaWriter), "после панели\n")
+	writeTimeout(t, console.(teaWriter), "after the panel\n")
 
 	s := out.String()
-	assert.Contains(t, s, "WRN над панелью")
-	// строки перед stop — все и по порядку: печать не обгоняет друг друга и выход
-	assertInOrder(t, s, "WRN над панелью", lines)
-	assert.Contains(t, s, "src → dst", "финальная панель")
-	assert.Contains(t, s, "после панели\n")
+	assert.Contains(t, s, "WRN above the panel")
+	// the lines before stop are all there and in order: prints do not overtake each other or the exit
+	assertInOrder(t, s, "WRN above the panel", lines)
+	assert.Contains(t, s, "src → dst", "final panel")
+	assert.Contains(t, s, "after the panel\n")
 }

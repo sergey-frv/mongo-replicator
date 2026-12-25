@@ -81,6 +81,6 @@ func TestDropError(t *testing.T) {
 	var de *DropError
 	require.ErrorAs(t, err, &de)
 	assert.False(t, de.Database)
-	assert.Contains(t, err.Error(), "коллекция db.c")
-	assert.Contains(t, (&DropError{NS: "db", Database: true}).Error(), "база db")
+	assert.Contains(t, err.Error(), "collection db.c")
+	assert.Contains(t, (&DropError{NS: "db", Database: true}).Error(), "database db")
 }

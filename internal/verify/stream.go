@@ -14,10 +14,10 @@ import (
 	"github.com/sergey-frv/mongo-replicator/internal/replicator"
 )
 
-// streamPipeline — поток сверки: события служебной коллекции чекпойнта
-// отсекаются, как у репликатора (rename проходит всегда), а из события остаются
-// только ключ, время и пространства имён — документы сверке не нужны, поэтому и
-// updateLookup нет.
+// streamPipeline is the verification stream: the events of the reserved checkpoint collection are
+// filtered out, as in the replicator (rename always passes), and only the key, the time and the
+// namespaces remain of an event: the verification does not need the documents, so there is no
+// updateLookup either.
 var streamPipeline = mongo.Pipeline{
 	{{Key: "$match", Value: bson.D{{Key: "$or", Value: bson.A{
 		bson.D{{Key: "ns.coll", Value: bson.D{{Key: "$ne", Value: replicator.CheckpointColl}}}},
@@ -39,27 +39,26 @@ type namespace struct {
 
 func (n namespace) String() string { return n.DB + "." + n.Coll }
 
-// streamEvent — поля события потока сверки (streamPipeline).
+// streamEvent holds the fields of a verification stream event (streamPipeline).
 type streamEvent struct {
 	OperationType string         `bson:"operationType"`
 	ClusterTime   bson.Timestamp `bson:"clusterTime"`
 	NS            namespace      `bson:"ns"`
-	To            *namespace     `bson:"to"` // только для rename
+	To            *namespace     `bson:"to"` // only for rename
 	DocumentKey   struct {
 		ID bson.RawValue `bson:"_id"`
 	} `bson:"documentKey"`
 }
 
-// streamMsg — событие или продвижение потока (token — токен после него), либо
-// ошибка потока.
+// streamMsg is an event or an advance of the stream (token is the token after it), or a stream error.
 type streamMsg struct {
 	ev    *streamEvent
 	token bson.Raw
 	err   error
 }
 
-// openStream открывает поток базы источника с primary: с токена, со времени
-// since или, если нет обоих, с текущего момента.
+// openStream opens the stream of the source database from the primary: from the token, from the
+// time since, or, if there is neither, from the current moment.
 func (v *Verifier) openStream(ctx context.Context, token bson.Raw, since uint32) (*mongo.ChangeStream, error) {
 	opts := options.ChangeStream().SetShowExpandedEvents(true).SetMaxAwaitTime(time.Second)
 	switch {
@@ -76,27 +75,27 @@ func (v *Verifier) openStream(ctx context.Context, token bson.Raw, since uint32)
 	return cs, nil
 }
 
-// streamErr — ошибка потока; выпадение из окна oplog — ErrHistoryLost.
+// streamErr returns the stream error; falling out of the oplog window is ErrHistoryLost.
 func (v *Verifier) streamErr(err error) error {
 	if replicator.IsHistoryLost(err) {
 		pos := v.files.position
 		if pos == "" {
-			pos = "файл позиции"
+			pos = "the position file"
 		}
-		return fmt.Errorf("%w: удалите %s и начните с более позднего --since: %w", ErrHistoryLost, pos, err)
+		return fmt.Errorf("%w: delete %s and start with a later --since: %w", ErrHistoryLost, pos, err)
 	}
-	return fmt.Errorf("поток сверки: %w", err)
+	return fmt.Errorf("verification stream: %w", err)
 }
 
-// readStream читает поток и отдаёт в out события и продвижение токена, пока не
-// отменён ctx; ошибка потока — последнее сообщение. Поток закрывает вызывающий.
+// readStream reads the stream and sends events and token advances to out until ctx is canceled; a
+// stream error is the last message. The caller closes the stream.
 func readStream(ctx context.Context, cs *mongo.ChangeStream, out chan<- streamMsg) {
 	for {
 		var m streamMsg
 		if cs.TryNext(ctx) {
 			m.ev = &streamEvent{}
 			if err := cs.Decode(m.ev); err != nil {
-				m = streamMsg{err: fmt.Errorf("разбор события: %w", err)}
+				m = streamMsg{err: fmt.Errorf("decode event: %w", err)}
 			}
 		} else if err := cs.Err(); err != nil {
 			m.err = err
@@ -117,9 +116,9 @@ func readStream(ctx context.Context, cs *mongo.ChangeStream, out chan<- streamMs
 	}
 }
 
-// onStream учитывает сообщение потока: событие — в очереди, токен и время — в
-// позиции и отметке потока (после события: дождавшиеся отметки проверки видят
-// его в очереди).
+// onStream takes a stream message into account: the event in the queue, the token and the time in
+// the position and in the mark of the stream (after the event: the checks whose wait for the mark
+// has ended see it in the queue).
 func (v *Verifier) onStream(m streamMsg) error {
 	if m.err != nil {
 		return v.streamErr(m.err)
@@ -129,7 +128,7 @@ func (v *Verifier) onStream(m streamMsg) error {
 		v.onEvent(m.ev)
 		t = m.ev.ClusterTime
 		if m.ev.OperationType == "invalidate" {
-			return nil // с токена invalidate поток не продолжить (260)
+			return nil // the stream cannot be continued from the token of invalidate (260)
 		}
 	}
 	if m.token == nil {
@@ -146,7 +145,7 @@ func (v *Verifier) onStream(m streamMsg) error {
 	return nil
 }
 
-// onEvent ставит ключ DML-события в очередь и учитывает DDL.
+// onEvent puts the key of a DML event into the queue and takes DDL into account.
 func (v *Verifier) onEvent(ev *streamEvent) {
 	ns := ev.NS.String()
 	switch ev.OperationType {
@@ -158,7 +157,7 @@ func (v *Verifier) onEvent(ev *streamEvent) {
 				v.q.add(ns, id, ev.ClusterTime)
 			}
 		case !sampled(id, v.cfg.Sample):
-			v.counts.SampledOut++ // события, не ключи: ключи не запоминаются
+			v.counts.SampledOut++ // events, not keys: the keys are not remembered
 		default:
 			v.q.add(ns, id, ev.ClusterTime)
 		}
@@ -168,7 +167,7 @@ func (v *Verifier) onEvent(ev *streamEvent) {
 		v.dropColl(ns)
 	case "rename":
 		if ev.To == nil || ev.To.DB != v.cfg.DB {
-			v.dropColl(ns) // в другую базу: здесь коллекции больше нет
+			v.dropColl(ns) // to another database: the collection is no longer here
 			return
 		}
 		v.q.rename(ns, ev.To.String(), ev.ClusterTime)
@@ -178,15 +177,15 @@ func (v *Verifier) onEvent(ev *streamEvent) {
 		}
 	case "dropDatabase", "invalidate":
 		if !v.ended {
-			log.Info().Str("op", ev.OperationType).Msg("поток сверки окончен: дожидаюсь проверки ключей в очереди")
+			log.Info().Str("op", ev.OperationType).Msg("verification stream ended: waiting until the queued keys are checked")
 		}
 		v.ended = true
-		// событий больше не будет: проверки не ждут поток
+		// there will be no more events: the checks do not wait for the stream
 		v.stream.set(maxTS)
 	}
 }
 
-// dropColl — коллекция удалена: её ждущие ключи «не проверены».
+// dropColl handles a dropped collection: its waiting keys are unverified.
 func (v *Verifier) dropColl(ns string) {
 	for _, it := range v.q.drop(ns) {
 		v.addUnverified(it.ns, it.id, reasonDrop, nil, nil)

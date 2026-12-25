@@ -1,5 +1,5 @@
-// Package verify — сверка документов, изменённых после заданного момента, и схемы
-// базы между источником и целью репликации при живых записях.
+// Package verify checks the documents changed after a given moment, and the database schema,
+// between the source and the target of a replication under live writes.
 package verify
 
 import (
@@ -10,26 +10,26 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// maxDiffFields — сколько имён полей diffFields отдаёт для лога.
+// maxDiffFields is how many field names diffFields returns for the log.
 const maxDiffFields = 10
 
-// result — вердикт по одному ключу.
+// result is the verdict on one key.
 type result int
 
 const (
-	matched result = iota // цель совпала с источником
-	defect                // источник не менялся, цель расходится
-	hot                   // источник менялся во время проверки — повторить
+	matched result = iota // the target matches the source
+	defect                // the source did not change, the target differs
+	hot                   // the source changed during the check: repeat
 )
 
-// verdict сравнивает документ цели D с двумя чтениями источника: S1 (до
-// ожидания чекпойнта, время T1) и S2 (после чтения D, время T2). nil — документа
-// нет; это обычное значение, так ловятся лишние документы и недошедшие удаления.
-// eventInWindow — у ключа есть событие в (T1, T2]: тогда S1 == S2 не значит,
-// что источник не менялся (ABA), и расхождение — не дефект.
+// verdict compares the target document D with two reads of the source: S1 (before the wait for the
+// checkpoint, time T1) and S2 (after the read of D, time T2). nil means that there is no document;
+// it is an ordinary value, this is how extra documents and deletions that did not arrive are
+// caught. eventInWindow means that the key has an event in (T1, T2]: then S1 == S2 does not mean
+// that the source did not change (ABA), and a mismatch is not a defect.
 //
-// Сравнение побайтное: репликатор пишет fullDocument как replace, порядок полей
-// сохраняется.
+// The comparison is byte for byte: the replicator writes fullDocument as a replace, the field order
+// is preserved.
 func verdict(s1, d, s2 bson.Raw, eventInWindow bool) result {
 	switch {
 	case bytes.Equal(d, s1), bytes.Equal(d, s2):
@@ -41,9 +41,9 @@ func verdict(s1, d, s2 bson.Raw, eventInWindow bool) result {
 	}
 }
 
-// sampled — берётся ли ключ в выборку доли p: первые 8 байт sha256 от типа и
-// значения _id как uint64 меньше p·2⁶⁴. Решение зависит только от _id, поэтому
-// после перезапуска выбираются те же ключи.
+// sampled reports whether the key is taken into a sample of the share p: the first 8 bytes of
+// sha256 of the type and the value of _id, as uint64, are less than p·2⁶⁴. The decision depends
+// only on _id, so the same keys are selected after a restart.
 func sampled(id bson.RawValue, p float64) bool {
 	if p >= 1 {
 		return true
@@ -52,13 +52,12 @@ func sampled(id bson.RawValue, p float64) bool {
 	return float64(binary.BigEndian.Uint64(sum[:8])) < p*0x1p64
 }
 
-// diffFields — имена верхнеуровневых полей, которые различаются или есть только
-// в одном из документов, не больше maxDiffFields: сначала поля src в его
-// порядке, затем лишние поля dst в его порядке. Документы, различающиеся только
-// порядком полей, дают пустой список.
+// diffFields returns the names of the top-level fields that differ or exist in only one of the
+// documents, at most maxDiffFields: first the fields of src in its order, then the extra fields of
+// dst in its order. Documents that differ only in the field order give an empty list.
 func diffFields(src, dst bson.Raw) []string {
-	// документы прочитаны с сервера и разбираются; при ошибке Elements
-	// возвращает nil, и в дифф попадут поля другой стороны
+	// the documents were read from the server and can be parsed; on an error Elements returns nil,
+	// and the fields of the other side get into the diff
 	srcEls, _ := src.Elements()
 	dstEls, _ := dst.Elements()
 	var diff []string

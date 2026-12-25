@@ -16,8 +16,8 @@ import (
 	"github.com/sergey-frv/mongo-replicator/internal/traffic"
 )
 
-// Прогресс пишется не чаще раза в 10 с; пока ничего не сохранено, лага нет и ping не нужен
-// (src == nil упал бы на ping).
+// Progress is written no more often than every 10 s; while nothing is saved, there is no lag and no
+// ping is needed (src == nil would crash on the ping).
 func TestLogProgressBeforeFirstSave(t *testing.T) {
 	var buf bytes.Buffer
 	prev := log.Logger
@@ -27,7 +27,7 @@ func TestLogProgressBeforeFirstSave(t *testing.T) {
 	r := New(nil, nil, Config{})
 	r.applied.Store(50)
 	r.logProgress(context.Background())
-	assert.Empty(t, buf.String(), "10 с ещё не прошло")
+	assert.Empty(t, buf.String(), "10 s have not passed yet")
 
 	r.lastLog = time.Now().Add(-20 * time.Second)
 	r.logProgress(context.Background())
@@ -41,10 +41,10 @@ func TestLogProgressBeforeFirstSave(t *testing.T) {
 
 	buf.Reset()
 	r.logProgress(context.Background())
-	assert.Empty(t, buf.String(), "сразу после записи — тишина")
+	assert.Empty(t, buf.String(), "silence right after the message")
 }
 
-// Прогресс обновляет скорость; без сохранённой позиции лаг и applied_at неизвестны.
+// Progress updates the rate; without a saved position the lag and applied_at are unknown.
 func TestLogProgressStatus(t *testing.T) {
 	quietLog(t)
 	r := New(nil, nil, Config{DB: "d"})
@@ -59,7 +59,8 @@ func TestLogProgressStatus(t *testing.T) {
 	assert.True(t, s.AppliedAt.IsZero())
 }
 
-// Позиция сохранена, но ping источника не удался: время позиции есть, лаг неизвестен.
+// The position is saved, but the ping of the source failed: the time of the position is known, the
+// lag is unknown.
 func TestLogProgressSrcUnavailable(t *testing.T) {
 	quietLog(t)
 	r := New(lazyClient(t), nil, Config{DB: "d"})
@@ -99,13 +100,13 @@ func TestLogMachine(t *testing.T) {
 	r.logMachine(context.Background())
 	m := r.Status().Machine
 
-	require.NotNil(t, m, "первая сводка — сразу")
+	require.NotNil(t, m, "the first summary comes at once")
 	assert.Equal(t, 1, m.Processes)
 	assert.Equal(t, 1, m.Active)
 
 	r.logMachine(context.Background())
 
-	assert.Same(t, m, r.Status().Machine, "до machineEvery сводка не пересчитывается")
+	assert.Same(t, m, r.Status().Machine, "the summary is not recalculated before machineEvery")
 }
 
 func TestLogMachineNoDir(t *testing.T) {
@@ -114,5 +115,5 @@ func TestLogMachineNoDir(t *testing.T) {
 
 	r.logMachine(context.Background())
 
-	assert.Nil(t, r.Status().Machine, "без каталога сводки нет")
+	assert.Nil(t, r.Status().Machine, "no summary without a directory")
 }

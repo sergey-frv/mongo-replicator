@@ -10,8 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeClock — подставные часы: after сразу сдвигает время на d и срабатывает,
-// при stuck — не срабатывает никогда.
+// fakeClock is a fake clock: after moves the time by d at once and fires; with stuck it never fires.
 type fakeClock struct {
 	mu    sync.Mutex
 	start time.Time
@@ -54,14 +53,14 @@ func (c *fakeClock) setStuck(stuck bool) {
 	c.stuck = stuck
 }
 
-// elapsed — сколько прошло по подставным часам: ожидания ограничителя и advance.
+// elapsed is how much time has passed on the fake clock: the waits of the limiter and advance.
 func (c *fakeClock) elapsed() time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.t.Sub(c.start)
 }
 
-// waitAll ждёт маркеры пачками ns по очереди.
+// waitAll waits for tokens in batches ns, one after another.
 func waitAll(t *testing.T, l *limiter, ns ...int) {
 	t.Helper()
 	for _, n := range ns {
@@ -75,7 +74,7 @@ func TestLimiterInitialBurst(t *testing.T) {
 
 	waitAll(t, l, 4, 6)
 
-	assert.Equal(t, time.Duration(0), c.elapsed(), "начальный запас — ёмкость, ожидания нет")
+	assert.Equal(t, time.Duration(0), c.elapsed(), "the initial reserve equals the capacity, no waiting")
 }
 
 func TestLimiterRate(t *testing.T) {
@@ -84,7 +83,7 @@ func TestLimiterRate(t *testing.T) {
 
 	waitAll(t, l, 10, 5, 5, 10, 5)
 
-	assert.Equal(t, 2500*time.Millisecond, c.elapsed(), "25 маркеров сверх запаса при 10 в секунду")
+	assert.Equal(t, 2500*time.Millisecond, c.elapsed(), "25 tokens above the reserve at 10 per second")
 }
 
 func TestLimiterFullBatchAfterDrain(t *testing.T) {
@@ -93,7 +92,7 @@ func TestLimiterFullBatchAfterDrain(t *testing.T) {
 
 	waitAll(t, l, 10, 10)
 
-	assert.Equal(t, time.Second, c.elapsed(), "пачка размером с ёмкость ждёт полного пополнения")
+	assert.Equal(t, time.Second, c.elapsed(), "a batch as large as the capacity waits for a full refill")
 }
 
 func TestLimiterRefillCappedAtCapacity(t *testing.T) {
@@ -103,7 +102,7 @@ func TestLimiterRefillCappedAtCapacity(t *testing.T) {
 
 	waitAll(t, l, 10, 10)
 
-	assert.Equal(t, 11*time.Second, c.elapsed(), "простой 10 с копит не больше ёмкости")
+	assert.Equal(t, 11*time.Second, c.elapsed(), "10 s of idling accumulate no more than the capacity")
 }
 
 func TestLimiterPartialRefill(t *testing.T) {
@@ -114,7 +113,7 @@ func TestLimiterPartialRefill(t *testing.T) {
 
 	waitAll(t, l, 10)
 
-	assert.Equal(t, time.Second, c.elapsed(), "0,5 с пополнения и 0,5 с ожидания")
+	assert.Equal(t, time.Second, c.elapsed(), "0.5 s of refill and 0.5 s of waiting")
 }
 
 func TestLimiterCancel(t *testing.T) {
@@ -130,7 +129,7 @@ func TestLimiterCancel(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	c.setStuck(false)
 	waitAll(t, l, 10)
-	assert.Equal(t, time.Second, c.elapsed(), "отменённый резерв возвращён")
+	assert.Equal(t, time.Second, c.elapsed(), "the canceled reservation is returned")
 }
 
 func TestLimiterOverCapacity(t *testing.T) {

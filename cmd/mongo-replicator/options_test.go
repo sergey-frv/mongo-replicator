@@ -10,18 +10,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// clearEnv убирает env опций: в контейнере app заданы SRC_URI/DST_URI.
+// clearEnv removes the env of the options: SRC_URI/DST_URI are set in the app container.
 func clearEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{"SRC_URI", "DST_URI", "START_TS", "BATCH_SIZE", "DB", "DST_DB", "APPLY_DROP",
 		"LOG_LEVEL", "LOG_FILE", "LOG_FILE_LEVEL", "PROGRESS", "NO_CLEAR", "STATE_DIR",
 		"VERIFY_SINCE", "VERIFY_RATE", "VERIFY_SAMPLE", "VERIFY_UNTIL_CAUGHT_UP"} {
-		t.Setenv(k, "") // восстановит исходное значение после теста
+		t.Setenv(k, "") // restores the original value after the test
 		require.NoError(t, os.Unsetenv(k))
 	}
 }
 
-// setEnv задаёт env случая таблицы; значения восстановятся после теста.
+// setEnv sets the env of a table case; the values are restored after the test.
 func setEnv(t *testing.T, env map[string]string) {
 	t.Helper()
 	for k, v := range env {
@@ -53,14 +53,14 @@ func TestParseOptsEnv(t *testing.T) {
 }
 
 func TestStateDir(t *testing.T) {
-	t.Chdir(t.TempDir()) // относительный XDG_STATE_HOME проверяется в чистом рабочем каталоге
+	t.Chdir(t.TempDir()) // a relative XDG_STATE_HOME is checked in a clean working directory
 	home, xdg := t.TempDir(), t.TempDir()
 	for _, tc := range []struct {
 		name, opt, xdg, want string
 	}{
-		{"задан", filepath.Join(xdg, "a", "b"), "", filepath.Join(xdg, "a", "b")},
-		{"XDG_STATE_HOME абсолютный", "", xdg, filepath.Join(xdg, "mongo-replicator")},
-		{"XDG_STATE_HOME относительный — игнорируется", "", "rel/state", filepath.Join(home, ".local", "state", "mongo-replicator")},
+		{"set", filepath.Join(xdg, "a", "b"), "", filepath.Join(xdg, "a", "b")},
+		{"absolute XDG_STATE_HOME", "", xdg, filepath.Join(xdg, "mongo-replicator")},
+		{"relative XDG_STATE_HOME is ignored", "", "rel/state", filepath.Join(home, ".local", "state", "mongo-replicator")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", home)
@@ -69,12 +69,12 @@ func TestStateDir(t *testing.T) {
 			got, err := stateDir(tc.opt)
 
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, got, "каталог состояния")
-			assert.DirExists(t, got, "каталог создан")
+			assert.Equal(t, tc.want, got, "state directory")
+			assert.DirExists(t, got, "directory is created")
 		})
 	}
 	_, err := os.Stat("rel")
-	assert.ErrorIs(t, err, os.ErrNotExist, "относительный XDG_STATE_HOME не создан")
+	assert.ErrorIs(t, err, os.ErrNotExist, "relative XDG_STATE_HOME is not created")
 }
 
 func TestStateDirNoXDG(t *testing.T) {
@@ -86,15 +86,16 @@ func TestStateDirNoXDG(t *testing.T) {
 	got, err := stateDir("")
 
 	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(home, ".local", "state", "mongo-replicator"), got, "каталог по умолчанию — в HOME")
-	assert.DirExists(t, got, "каталог создан")
+	assert.Equal(t, filepath.Join(home, ".local", "state", "mongo-replicator"), got, "default directory is in HOME")
+	assert.DirExists(t, got, "directory is created")
 }
 
-// Путь занят файлом: каталог не создать — main выходит с кодом 2 до подключения.
+// The path is taken by a file: the directory cannot be created, main exits with code 2 before the
+// connection.
 func TestStateDirIsFile(t *testing.T) {
 	for _, c := range []struct{ name, sub string }{
-		{"путь — файл", ""},
-		{"родитель — файл", "sub"},
+		{"path is a file", ""},
+		{"parent is a file", "sub"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "state")
@@ -151,9 +152,9 @@ func TestParseOptsProgress(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"флаг auto", nil, []string{"--progress", "auto"}, "auto"},
-		{"флаг tty", nil, []string{"--progress", "tty"}, "tty"},
-		{"флаг plain", nil, []string{"--progress", "plain"}, "plain"},
+		{"flag auto", nil, []string{"--progress", "auto"}, "auto"},
+		{"flag tty", nil, []string{"--progress", "tty"}, "tty"},
+		{"flag plain", nil, []string{"--progress", "plain"}, "plain"},
 		{"PROGRESS auto", map[string]string{"PROGRESS": "auto"}, nil, "auto"},
 		{"PROGRESS tty", map[string]string{"PROGRESS": "tty"}, nil, "tty"},
 		{"PROGRESS plain", map[string]string{"PROGRESS": "plain"}, nil, "plain"},
@@ -165,7 +166,7 @@ func TestParseOptsProgress(t *testing.T) {
 			opts, err := parseOpts(append(base, c.args...))
 
 			require.NoError(t, err)
-			assert.Equal(t, c.want, opts.Progress, "режим прогресса")
+			assert.Equal(t, c.want, opts.Progress, "progress mode")
 		})
 	}
 }
@@ -177,10 +178,10 @@ func TestParseOptsProgressErrors(t *testing.T) {
 		env  map[string]string
 		args []string
 	}{
-		{"неверный флаг", nil, []string{"--progress", "fancy"}},
-		{"неверный env", map[string]string{"PROGRESS": "TTY"}, nil},
-		{"пустой флаг", nil, []string{"--progress="}},
-		{"пустой PROGRESS", map[string]string{"PROGRESS": ""}, nil},
+		{"invalid flag", nil, []string{"--progress", "fancy"}},
+		{"invalid env", map[string]string{"PROGRESS": "TTY"}, nil},
+		{"empty flag", nil, []string{"--progress="}},
+		{"empty PROGRESS", map[string]string{"PROGRESS": ""}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			clearEnv(t)
@@ -189,7 +190,7 @@ func TestParseOptsProgressErrors(t *testing.T) {
 			_, err := parseOpts(append(base, c.args...))
 
 			require.Error(t, err)
-			assert.False(t, isHelp(err), "ошибка — не --help")
+			assert.False(t, isHelp(err), "error is not --help")
 			assert.Contains(t, err.Error(), "progress")
 		})
 	}
@@ -222,11 +223,11 @@ func TestParseOptsNoClear(t *testing.T) {
 		args []string
 		want bool
 	}{
-		{"не задан", nil, nil, false},
-		{"флаг", nil, []string{"--no-clear"}, true},
+		{"not set", nil, nil, false},
+		{"flag", nil, []string{"--no-clear"}, true},
 		{"NO_CLEAR=true", map[string]string{"NO_CLEAR": "true"}, nil, true},
 		{"NO_CLEAR=false", map[string]string{"NO_CLEAR": "false"}, nil, false},
-		{"пустой NO_CLEAR — включён", map[string]string{"NO_CLEAR": ""}, nil, true},
+		{"empty NO_CLEAR means on", map[string]string{"NO_CLEAR": ""}, nil, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			clearEnv(t)
@@ -235,7 +236,7 @@ func TestParseOptsNoClear(t *testing.T) {
 			opts, err := parseOpts(append(base, c.args...))
 
 			require.NoError(t, err)
-			assert.Equal(t, c.want, opts.NoClear, "не очищать экран")
+			assert.Equal(t, c.want, opts.NoClear, "do not clear the screen")
 		})
 	}
 }
@@ -247,7 +248,7 @@ func TestParseOptsNoClearInvalid(t *testing.T) {
 	_, err := parseOpts([]string{"--src", "s", "--dst", "d", "--db", "db"})
 
 	require.ErrorContains(t, err, "--no-clear", "NO_CLEAR=yes")
-	assert.False(t, isHelp(err), "ошибка — не --help")
+	assert.False(t, isHelp(err), "error is not --help")
 }
 
 func TestClearBeforePanel(t *testing.T) {
@@ -273,16 +274,16 @@ func TestParseOptsLog(t *testing.T) {
 		args                         []string
 		level, logFile, logFileLevel string
 	}{
-		{"не заданы", nil, nil, "info", "", "info"},
-		{"пустой LOG_FILE — файла нет", map[string]string{"LOG_FILE": ""}, nil, "info", "", "info"},
-		{"файл без уровня — info", nil, []string{"--log-file", "r.log"}, "info", "r.log", "info"},
-		{"LOG_FILE и LOG_FILE_LEVEL", map[string]string{"LOG_FILE": "r.log", "LOG_FILE_LEVEL": "debug"}, nil, "info", "r.log", "debug"},
-		{"LOG_FILE_LEVEL с --log-file", map[string]string{"LOG_FILE_LEVEL": "warn"}, []string{"--log-file", "r.log"}, "info", "r.log", "warn"},
-		{"флаг перекрывает LOG_LEVEL", map[string]string{"LOG_LEVEL": "error"}, []string{"--log-level", "warn"}, "warn", "", "info"},
-		{"уровень debug", nil, []string{"--log-level", "debug", "--log-file", "r.log", "--log-file-level", "debug"}, "debug", "r.log", "debug"},
-		{"уровень info", nil, []string{"--log-level", "info", "--log-file", "r.log", "--log-file-level", "info"}, "info", "r.log", "info"},
-		{"уровень warn", nil, []string{"--log-level", "warn", "--log-file", "r.log", "--log-file-level", "warn"}, "warn", "r.log", "warn"},
-		{"уровень error", nil, []string{"--log-level", "error", "--log-file", "r.log", "--log-file-level", "error"}, "error", "r.log", "error"},
+		{"not set", nil, nil, "info", "", "info"},
+		{"empty LOG_FILE means no file", map[string]string{"LOG_FILE": ""}, nil, "info", "", "info"},
+		{"file without a level means info", nil, []string{"--log-file", "r.log"}, "info", "r.log", "info"},
+		{"LOG_FILE and LOG_FILE_LEVEL", map[string]string{"LOG_FILE": "r.log", "LOG_FILE_LEVEL": "debug"}, nil, "info", "r.log", "debug"},
+		{"LOG_FILE_LEVEL with --log-file", map[string]string{"LOG_FILE_LEVEL": "warn"}, []string{"--log-file", "r.log"}, "info", "r.log", "warn"},
+		{"flag overrides LOG_LEVEL", map[string]string{"LOG_LEVEL": "error"}, []string{"--log-level", "warn"}, "warn", "", "info"},
+		{"level debug", nil, []string{"--log-level", "debug", "--log-file", "r.log", "--log-file-level", "debug"}, "debug", "r.log", "debug"},
+		{"level info", nil, []string{"--log-level", "info", "--log-file", "r.log", "--log-file-level", "info"}, "info", "r.log", "info"},
+		{"level warn", nil, []string{"--log-level", "warn", "--log-file", "r.log", "--log-file-level", "warn"}, "warn", "r.log", "warn"},
+		{"level error", nil, []string{"--log-level", "error", "--log-file", "r.log", "--log-file-level", "error"}, "error", "r.log", "error"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -292,9 +293,9 @@ func TestParseOptsLog(t *testing.T) {
 			opts, err := parseOpts(append(base, c.args...))
 
 			require.NoError(t, err)
-			assert.Equal(t, c.level, opts.LogLevel, "уровень в консоли")
-			assert.Equal(t, c.logFile, opts.LogFile, "файл лога")
-			assert.Equal(t, c.logFileLevel, opts.LogFileLevel, "уровень в файле")
+			assert.Equal(t, c.level, opts.LogLevel, "console level")
+			assert.Equal(t, c.logFile, opts.LogFile, "log file")
+			assert.Equal(t, c.logFileLevel, opts.LogFileLevel, "file level")
 		})
 	}
 }
@@ -305,15 +306,15 @@ func TestParseOptsLogErrors(t *testing.T) {
 		name string
 		env  map[string]string
 		args []string
-		want string // подстрока ошибки
+		want string // substring of the error
 	}{
 		{"--dbg", nil, []string{"--dbg"}, "unknown flag `dbg'"},
-		{"пустой LOG_LEVEL", map[string]string{"LOG_LEVEL": ""}, nil, "log-level"},
-		{"пустой LOG_FILE_LEVEL", map[string]string{"LOG_FILE": "r.log", "LOG_FILE_LEVEL": ""}, nil, "log-file-level"},
-		{"--log-file-level без --log-file", nil, []string{"--log-file-level", "debug"}, "--log-file-level задан без --log-file"},
-		{"LOG_FILE_LEVEL без LOG_FILE", map[string]string{"LOG_FILE_LEVEL": "debug"}, nil, "--log-file-level задан без --log-file"},
-		{"LOG_FILE_LEVEL при пустом LOG_FILE", map[string]string{"LOG_FILE": "", "LOG_FILE_LEVEL": "info"}, nil, "--log-file-level задан без --log-file"},
-		// ParseLevel принял бы "1" и "INFO" — choice их отвергает
+		{"empty LOG_LEVEL", map[string]string{"LOG_LEVEL": ""}, nil, "log-level"},
+		{"empty LOG_FILE_LEVEL", map[string]string{"LOG_FILE": "r.log", "LOG_FILE_LEVEL": ""}, nil, "log-file-level"},
+		{"--log-file-level without --log-file", nil, []string{"--log-file-level", "debug"}, "--log-file-level is set without --log-file"},
+		{"LOG_FILE_LEVEL without LOG_FILE", map[string]string{"LOG_FILE_LEVEL": "debug"}, nil, "--log-file-level is set without --log-file"},
+		{"LOG_FILE_LEVEL with an empty LOG_FILE", map[string]string{"LOG_FILE": "", "LOG_FILE_LEVEL": "info"}, nil, "--log-file-level is set without --log-file"},
+		// ParseLevel would accept "1" and "INFO", choice rejects them
 		{"--log-level 1", nil, []string{"--log-level", "1"}, "Invalid value `1'"},
 		{"--log-level INFO", nil, []string{"--log-level", "INFO"}, "Invalid value `INFO'"},
 		{"--log-level trace", nil, []string{"--log-level", "trace"}, "Invalid value `trace'"},
@@ -339,7 +340,7 @@ func TestParseOptsLogErrors(t *testing.T) {
 			_, err := parseOpts(append(base, c.args...))
 
 			require.Error(t, err)
-			assert.False(t, isHelp(err), "ошибка — не --help")
+			assert.False(t, isHelp(err), "error is not --help")
 			assert.Contains(t, err.Error(), c.want)
 		})
 	}
@@ -354,10 +355,10 @@ func TestParseOptsDB(t *testing.T) {
 		db   string
 	}{
 		{"--db", nil, []string{"--db", "marketplace"}, "marketplace"},
-		{"DB из env", map[string]string{"DB": "marketplace"}, nil, "marketplace"},
-		{"флаг перекрывает env", map[string]string{"DB": "env"}, []string{"--db", "flag"}, "flag"},
-		{"имя ровно 63 байта", nil, []string{"--db", strings.Repeat("a", 63)}, strings.Repeat("a", 63)},
-		{"_replicator — обычное имя", nil, []string{"--db", "_replicator"}, "_replicator"},
+		{"DB from env", map[string]string{"DB": "marketplace"}, nil, "marketplace"},
+		{"flag overrides env", map[string]string{"DB": "env"}, []string{"--db", "flag"}, "flag"},
+		{"name of exactly 63 bytes", nil, []string{"--db", strings.Repeat("a", 63)}, strings.Repeat("a", 63)},
+		{"_replicator is an ordinary name", nil, []string{"--db", "_replicator"}, "_replicator"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -367,7 +368,7 @@ func TestParseOptsDB(t *testing.T) {
 			opts, err := parseOpts(append(base, c.args...))
 
 			require.NoError(t, err)
-			assert.Equal(t, c.db, opts.DB, "база источника")
+			assert.Equal(t, c.db, opts.DB, "source database")
 		})
 	}
 }
@@ -380,12 +381,12 @@ func TestParseOptsDstDB(t *testing.T) {
 		args  []string
 		dstDB string
 	}{
-		{"не задана — как --db", nil, nil, "marketplace"},
-		{"пустой DST_DB — как --db", map[string]string{"DST_DB": ""}, nil, "marketplace"},
+		{"not set means the same as --db", nil, nil, "marketplace"},
+		{"empty DST_DB means the same as --db", map[string]string{"DST_DB": ""}, nil, "marketplace"},
 		{"--dst-db", nil, []string{"--dst-db", "marketplace_v2"}, "marketplace_v2"},
-		{"DST_DB из env", map[string]string{"DST_DB": "marketplace_v2"}, nil, "marketplace_v2"},
-		{"флаг перекрывает env", map[string]string{"DST_DB": "env"}, []string{"--dst-db", "flag"}, "flag"},
-		{"_replicator — обычное имя", nil, []string{"--dst-db", "_replicator"}, "_replicator"},
+		{"DST_DB from env", map[string]string{"DST_DB": "marketplace_v2"}, nil, "marketplace_v2"},
+		{"flag overrides env", map[string]string{"DST_DB": "env"}, []string{"--dst-db", "flag"}, "flag"},
+		{"_replicator is an ordinary name", nil, []string{"--dst-db", "_replicator"}, "_replicator"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -395,8 +396,8 @@ func TestParseOptsDstDB(t *testing.T) {
 			opts, err := parseOpts(append(base, c.args...))
 
 			require.NoError(t, err)
-			assert.Equal(t, "marketplace", opts.DB, "база источника")
-			assert.Equal(t, c.dstDB, opts.DstDB, "база цели")
+			assert.Equal(t, "marketplace", opts.DB, "source database")
+			assert.Equal(t, c.dstDB, opts.DstDB, "target database")
 		})
 	}
 }
@@ -409,13 +410,13 @@ func TestParseOptsApplyDrop(t *testing.T) {
 		args  []string
 		drops []string
 	}{
-		{"не задана", nil, nil, nil},
-		{"флаги", nil, []string{"--apply-drop", "db.a", "--apply-drop", "db.b"}, []string{"db.a", "db.b"}},
+		{"not set", nil, nil, nil},
+		{"flags", nil, []string{"--apply-drop", "db.a", "--apply-drop", "db.b"}, []string{"db.a", "db.b"}},
 		{"APPLY_DROP", map[string]string{"APPLY_DROP": "db.a,db.b"}, nil, []string{"db.a", "db.b"}},
-		{"пустой APPLY_DROP", map[string]string{"APPLY_DROP": ""}, nil, nil},
-		{"пробелы и пустые элементы", map[string]string{"APPLY_DROP": "db.a, db.b,, "}, nil, []string{"db.a", "db.b"}},
-		{"флаг заменяет env", map[string]string{"APPLY_DROP": "db.a,db.b"}, []string{"--apply-drop", "db.c"}, []string{"db.c"}},
-		{"точка в имени коллекции", nil, []string{"--apply-drop", "db.a.b"}, []string{"db.a.b"}},
+		{"empty APPLY_DROP", map[string]string{"APPLY_DROP": ""}, nil, nil},
+		{"spaces and empty items", map[string]string{"APPLY_DROP": "db.a, db.b,, "}, nil, []string{"db.a", "db.b"}},
+		{"flag replaces env", map[string]string{"APPLY_DROP": "db.a,db.b"}, []string{"--apply-drop", "db.c"}, []string{"db.c"}},
+		{"dot in the collection name", nil, []string{"--apply-drop", "db.a.b"}, []string{"db.a.b"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -425,17 +426,17 @@ func TestParseOptsApplyDrop(t *testing.T) {
 			opts, err := parseOpts(append(base, c.args...))
 
 			require.NoError(t, err)
-			assert.Equal(t, c.drops, opts.ApplyDrops, "коллекции --apply-drop")
+			assert.Equal(t, c.drops, opts.ApplyDrops, "--apply-drop collections")
 		})
 	}
 }
 
 func TestParseOptsApplyDropErrors(t *testing.T) {
 	cases := []struct{ name, ns, want string }{
-		{"другая база", "other.a", "база не совпадает с --db"},
-		{"без коллекции", "db.", "ожидается <база>.<коллекция>"},
-		{"без точки", "db", "ожидается <база>.<коллекция>"},
-		{"база цели", "db_v2.a", "база не совпадает с --db"},
+		{"another database", "other.a", "database does not match --db"},
+		{"without a collection", "db.", "expected <database>.<collection>"},
+		{"without a dot", "db", "expected <database>.<collection>"},
+		{"target database", "db_v2.a", "database does not match --db"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -455,22 +456,22 @@ func TestParseOptsErrors(t *testing.T) {
 		name string
 		env  map[string]string
 		args []string
-		want string // подстрока ошибки: случай падает по своей причине
+		want string // substring of the error: the case fails for its own reason
 	}{
-		{"нет --src", nil, []string{"--dst", "mongodb://dst", "--db", "x"}, "--src"},
-		{"нет --dst", nil, []string{"--src", "mongodb://src", "--db", "x"}, "--dst"},
-		{"нет обоих", nil, []string{"--db", "x"}, "--src"},
-		{"пустой SRC_URI", map[string]string{"SRC_URI": ""}, []string{"--dst", "mongodb://dst", "--db", "x"}, "--src"},
-		{"--batch 0", nil, []string{"--src", "s", "--dst", "d", "--db", "x", "--batch", "0"}, "--batch должен быть"},
-		{"BATCH_SIZE<0", map[string]string{"BATCH_SIZE": "-5"}, []string{"--src", "s", "--dst", "d", "--db", "x"}, "--batch должен быть"},
-		{"--batch больше int32", nil, []string{"--src", "s", "--dst", "d", "--db", "x", "--batch", "3000000000"}, "--batch должен быть"},
-		{"отрицательный --start-ts", nil, []string{"--src", "s", "--dst", "d", "--db", "x", "--start-ts=-1"}, "--start-ts"},
-		{"нечисловой --start-ts", nil, []string{"--src", "s", "--dst", "d", "--db", "x", "--start-ts", "abc"}, "--start-ts"},
-		{"одиночный дефис", nil, []string{"-src", "s", "-dst", "d", "--db", "x"}, "unknown flag"},
-		{"неизвестный флаг", nil, []string{"--src", "s", "--dst", "d", "--db", "x", "--foo"}, "unknown flag `foo'"},
-		{"нет --db", nil, []string{"--src", "s", "--dst", "d"}, "--db"},
-		{"пустой DB", map[string]string{"DB": ""}, []string{"--src", "s", "--dst", "d"}, "--db не может быть пустой"},
-		{"пустой --db", nil, []string{"--src", "s", "--dst", "d", "--db", ""}, "--db не может быть пустой"},
+		{"no --src", nil, []string{"--dst", "mongodb://dst", "--db", "x"}, "--src"},
+		{"no --dst", nil, []string{"--src", "mongodb://src", "--db", "x"}, "--dst"},
+		{"neither is set", nil, []string{"--db", "x"}, "--src"},
+		{"empty SRC_URI", map[string]string{"SRC_URI": ""}, []string{"--dst", "mongodb://dst", "--db", "x"}, "--src"},
+		{"--batch 0", nil, []string{"--src", "s", "--dst", "d", "--db", "x", "--batch", "0"}, "--batch must be"},
+		{"BATCH_SIZE<0", map[string]string{"BATCH_SIZE": "-5"}, []string{"--src", "s", "--dst", "d", "--db", "x"}, "--batch must be"},
+		{"--batch larger than int32", nil, []string{"--src", "s", "--dst", "d", "--db", "x", "--batch", "3000000000"}, "--batch must be"},
+		{"negative --start-ts", nil, []string{"--src", "s", "--dst", "d", "--db", "x", "--start-ts=-1"}, "--start-ts"},
+		{"non-numeric --start-ts", nil, []string{"--src", "s", "--dst", "d", "--db", "x", "--start-ts", "abc"}, "--start-ts"},
+		{"single dash", nil, []string{"-src", "s", "-dst", "d", "--db", "x"}, "unknown flag"},
+		{"unknown flag", nil, []string{"--src", "s", "--dst", "d", "--db", "x", "--foo"}, "unknown flag `foo'"},
+		{"no --db", nil, []string{"--src", "s", "--dst", "d"}, "--db"},
+		{"empty DB", map[string]string{"DB": ""}, []string{"--src", "s", "--dst", "d"}, "--db must not be empty"},
+		{"empty --db", nil, []string{"--src", "s", "--dst", "d", "--db", ""}, "--db must not be empty"},
 		{"--all-dbs", nil, []string{"--src", "s", "--dst", "d", "--db", "x", "--all-dbs"}, "unknown flag `all-dbs'"},
 	}
 	for _, c := range cases {
@@ -481,28 +482,28 @@ func TestParseOptsErrors(t *testing.T) {
 			_, err := parseOpts(c.args)
 
 			require.Error(t, err)
-			assert.False(t, isHelp(err), "ошибка — не --help")
+			assert.False(t, isHelp(err), "error is not --help")
 			assert.Contains(t, err.Error(), c.want)
 		})
 	}
 }
 
-// badDBNames — недопустимые имена базы для --db и --dst-db и подстрока ошибки.
+// badDBNames are invalid database names for --db and --dst-db and a substring of the error.
 var badDBNames = []struct{ name, db, want string }{
-	{"точка", "a.b", "не может содержать"},
-	{"слеш", "a/b", "не может содержать"},
-	{"пробел", "a b", "не может содержать"},
-	{"доллар", "a$b", "не может содержать"},
-	{"кавычка", `a"b`, "не может содержать"},
-	{"обратный слеш", `a\b`, "не может содержать"},
-	{"NUL", "a\x00b", "не может содержать"},
-	{"64 байта", strings.Repeat("a", 64), "длиннее 63 байт"},
-	{"65 байт", strings.Repeat("a", 65), "длиннее 63 байт"},
-	{"admin", "admin", "служебная база"},
-	{"config", "config", "служебная база"},
-	{"local", "local", "служебная база"},
-	{"Admin", "Admin", "служебная база"},
-	{"LOCAL", "LOCAL", "служебная база"},
+	{"dot", "a.b", "must not contain"},
+	{"slash", "a/b", "must not contain"},
+	{"space", "a b", "must not contain"},
+	{"dollar", "a$b", "must not contain"},
+	{"quote", `a"b`, "must not contain"},
+	{"backslash", `a\b`, "must not contain"},
+	{"NUL", "a\x00b", "must not contain"},
+	{"64 bytes", strings.Repeat("a", 64), "longer than 63 bytes"},
+	{"65 bytes", strings.Repeat("a", 65), "longer than 63 bytes"},
+	{"admin", "admin", "system database"},
+	{"config", "config", "system database"},
+	{"local", "local", "system database"},
+	{"Admin", "Admin", "system database"},
+	{"LOCAL", "LOCAL", "system database"},
 }
 
 func TestParseOptsDBName(t *testing.T) {
@@ -539,10 +540,10 @@ func TestParseOptsHelp(t *testing.T) {
 	_, err := parseOpts([]string{"--help"})
 
 	require.Error(t, err)
-	assert.True(t, isHelp(err), "ошибка — --help")
+	assert.True(t, isHelp(err), "error is --help")
 	assert.Contains(t, err.Error(), "SRC_URI")
 	assert.Contains(t, err.Error(), "DST_URI")
-	assert.Contains(t, err.Error(), "запрошен") // описание --src/--dst: пароль спросят в терминале
+	assert.Contains(t, err.Error(), "the program asks for one") // description of --src/--dst: the password is asked for in the terminal
 	assert.Contains(t, err.Error(), "--start-ts")
 	assert.Contains(t, err.Error(), "--db")
 	assert.Contains(t, err.Error(), "--dst-db")
@@ -555,21 +556,21 @@ func TestParseOptsHelp(t *testing.T) {
 	assert.Contains(t, err.Error(), "--no-clear")
 	assert.Contains(t, err.Error(), "NO_CLEAR")
 	assert.NotContains(t, err.Error(), "--dbg")
-	assert.Contains(t, err.Error(), "verify --help") // где искать справку сверки
+	assert.Contains(t, err.Error(), "verify --help") // where to find the help of the verification
 	assert.NotContains(t, err.Error(), "--since")
 	assert.NotContains(t, err.Error(), "--schema-only")
 }
 
-// Позиционный аргумент формы запуска — ошибка: verify распознаётся только первым аргументом.
+// A positional argument of the run form is an error: verify is recognized only as the first argument.
 func TestParseOptsPositional(t *testing.T) {
 	base := []string{"--src", "s", "--dst", "d", "--db", "db"}
 	for _, c := range []struct {
 		name string
 		args []string
 	}{
-		{"после значения опции", []string{"--log-level", "debug", "verify"}},
-		{"после --", []string{"--", "verify"}},
-		{"любой", []string{"extra"}},
+		{"after an option value", []string{"--log-level", "debug", "verify"}},
+		{"after --", []string{"--", "verify"}},
+		{"any", []string{"extra"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			clearEnv(t)
@@ -577,8 +578,8 @@ func TestParseOptsPositional(t *testing.T) {
 			_, err := parseOpts(append(base, c.args...))
 
 			require.Error(t, err)
-			assert.False(t, isHelp(err), "ошибка — не --help")
-			assert.Contains(t, err.Error(), "verify должна быть первым аргументом")
+			assert.False(t, isHelp(err), "error is not --help")
+			assert.Contains(t, err.Error(), "verify must be the first argument")
 		})
 	}
 }
@@ -643,8 +644,8 @@ func TestParseVerifyOptsIDs(t *testing.T) {
 	opts, err := parseVerifyOpts([]string{"--src", "s", "--dst", "d", "--db", "db", "--ids", "/tmp/db.defects.json"})
 
 	require.NoError(t, err)
-	assert.Equal(t, "/tmp/db.defects.json", opts.IDs, "файл ключей")
-	assert.False(t, opts.SchemaOnly, "только схема")
+	assert.Equal(t, "/tmp/db.defects.json", opts.IDs, "key file")
+	assert.False(t, opts.SchemaOnly, "schema only")
 }
 
 func TestParseVerifyOptsSchemaOnly(t *testing.T) {
@@ -653,8 +654,8 @@ func TestParseVerifyOptsSchemaOnly(t *testing.T) {
 	opts, err := parseVerifyOpts([]string{"--src", "s", "--dst", "d", "--db", "db", "--schema-only"})
 
 	require.NoError(t, err)
-	assert.True(t, opts.SchemaOnly, "только схема")
-	assert.Empty(t, opts.IDs, "файл ключей")
+	assert.True(t, opts.SchemaOnly, "schema only")
+	assert.Empty(t, opts.IDs, "key file")
 }
 
 func TestParseVerifyOptsErrors(t *testing.T) {
@@ -663,31 +664,31 @@ func TestParseVerifyOptsErrors(t *testing.T) {
 		name string
 		env  map[string]string
 		args []string
-		want string // подстрока ошибки: случай падает по своей причине
+		want string // substring of the error: the case fails for its own reason
 	}{
-		{"--rate 0", nil, []string{"--rate", "0"}, "--rate должен быть не меньше 1"},
-		{"VERIFY_RATE<0", map[string]string{"VERIFY_RATE": "-1"}, nil, "--rate должен быть не меньше 1"},
-		{"--sample 0", nil, []string{"--sample", "0"}, "--sample должна быть в (0, 1]"},
-		{"--sample больше 1", nil, []string{"--sample", "1.5"}, "--sample должна быть в (0, 1]"},
-		{"--sample NaN", nil, []string{"--sample", "NaN"}, "--sample должна быть в (0, 1]"},
-		{"VERIFY_SAMPLE отрицательная", map[string]string{"VERIFY_SAMPLE": "-0.5"}, nil, "--sample должна быть в (0, 1]"},
-		{"--since 0", nil, []string{"--since", "0"}, "--since должна быть больше 0"},
-		{"пустой --ids", nil, []string{"--ids", ""}, "--ids не может быть пустой"},
-		{"--ids и --schema-only", nil, []string{"--ids", "f.json", "--schema-only"}, "--ids и --schema-only несовместимы"},
-		{"--since с --ids", nil, []string{"--ids", "f.json", "--since", "1"}, "--since несовместима с --ids"},
-		{"VERIFY_SINCE с --ids", map[string]string{"VERIFY_SINCE": "1"}, []string{"--ids", "f.json"}, "--since несовместима с --ids"},
-		{"--until-caught-up с --ids", nil, []string{"--ids", "f.json", "--until-caught-up"}, "--until-caught-up несовместима с --ids"},
-		{"--sample с --ids", nil, []string{"--ids", "f.json", "--sample", "1"}, "--sample несовместима с --ids"},
-		{"--since с --schema-only", nil, []string{"--schema-only", "--since", "1"}, "--since несовместима с --schema-only"},
-		{"--until-caught-up с --schema-only", nil, []string{"--schema-only", "--until-caught-up"}, "--until-caught-up несовместима с --schema-only"},
-		{"VERIFY_SAMPLE с --schema-only", map[string]string{"VERIFY_SAMPLE": "0.5"}, []string{"--schema-only"}, "--sample несовместима с --schema-only"},
+		{"--rate 0", nil, []string{"--rate", "0"}, "--rate must be at least 1"},
+		{"VERIFY_RATE<0", map[string]string{"VERIFY_RATE": "-1"}, nil, "--rate must be at least 1"},
+		{"--sample 0", nil, []string{"--sample", "0"}, "--sample must be above 0 and up to 1"},
+		{"--sample greater than 1", nil, []string{"--sample", "1.5"}, "--sample must be above 0 and up to 1"},
+		{"--sample NaN", nil, []string{"--sample", "NaN"}, "--sample must be above 0 and up to 1"},
+		{"negative VERIFY_SAMPLE", map[string]string{"VERIFY_SAMPLE": "-0.5"}, nil, "--sample must be above 0 and up to 1"},
+		{"--since 0", nil, []string{"--since", "0"}, "--since must be greater than 0"},
+		{"empty --ids", nil, []string{"--ids", ""}, "--ids must not be empty"},
+		{"--ids and --schema-only", nil, []string{"--ids", "f.json", "--schema-only"}, "--ids and --schema-only are incompatible"},
+		{"--since with --ids", nil, []string{"--ids", "f.json", "--since", "1"}, "--since is incompatible with --ids"},
+		{"VERIFY_SINCE with --ids", map[string]string{"VERIFY_SINCE": "1"}, []string{"--ids", "f.json"}, "--since is incompatible with --ids"},
+		{"--until-caught-up with --ids", nil, []string{"--ids", "f.json", "--until-caught-up"}, "--until-caught-up is incompatible with --ids"},
+		{"--sample with --ids", nil, []string{"--ids", "f.json", "--sample", "1"}, "--sample is incompatible with --ids"},
+		{"--since with --schema-only", nil, []string{"--schema-only", "--since", "1"}, "--since is incompatible with --schema-only"},
+		{"--until-caught-up with --schema-only", nil, []string{"--schema-only", "--until-caught-up"}, "--until-caught-up is incompatible with --schema-only"},
+		{"VERIFY_SAMPLE with --schema-only", map[string]string{"VERIFY_SAMPLE": "0.5"}, []string{"--schema-only"}, "--sample is incompatible with --schema-only"},
 		{"--start-ts", nil, []string{"--start-ts", "1"}, "unknown flag `start-ts'"},
 		{"--apply-drop", nil, []string{"--apply-drop", "db.a"}, "unknown flag `apply-drop'"},
 		{"--progress", nil, []string{"--progress", "plain"}, "unknown flag `progress'"},
-		{"позиционный аргумент", nil, []string{"extra"}, "неожиданный аргумент \"extra\""},
-		{"нет --db", nil, []string{"--db", ""}, "--db не может быть пустой"},
-		{"служебная --dst-db", nil, []string{"--dst-db", "admin"}, "служебная база"},
-		{"--log-file-level без --log-file", nil, []string{"--log-file-level", "debug"}, "--log-file-level задан без --log-file"},
+		{"positional argument", nil, []string{"extra"}, "unexpected argument \"extra\""},
+		{"no --db", nil, []string{"--db", ""}, "--db must not be empty"},
+		{"system database in --dst-db", nil, []string{"--dst-db", "admin"}, "system database"},
+		{"--log-file-level without --log-file", nil, []string{"--log-file-level", "debug"}, "--log-file-level is set without --log-file"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			clearEnv(t)
@@ -696,13 +697,14 @@ func TestParseVerifyOptsErrors(t *testing.T) {
 			_, err := parseVerifyOpts(append(base, c.args...))
 
 			require.Error(t, err)
-			assert.False(t, isHelp(err), "ошибка — не --help")
+			assert.False(t, isHelp(err), "error is not --help")
 			assert.Contains(t, err.Error(), c.want)
 		})
 	}
 }
 
-// VERIFY_UNTIL_CAUGHT_UP=false и пустые env опций сверки не задают опцию: с --ids не конфликтуют.
+// VERIFY_UNTIL_CAUGHT_UP=false and empty env of the verification options do not set an option: no
+// conflict with --ids.
 func TestParseVerifyOptsIDsEnvNotGiven(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("VERIFY_UNTIL_CAUGHT_UP", "false")
@@ -710,17 +712,17 @@ func TestParseVerifyOptsIDsEnvNotGiven(t *testing.T) {
 	opts, err := parseVerifyOpts([]string{"--src", "s", "--dst", "d", "--db", "db", "--ids", "f.json"})
 
 	require.NoError(t, err)
-	assert.False(t, opts.UntilCaughtUp, "до догона")
+	assert.False(t, opts.UntilCaughtUp, "until caught up")
 }
 
-// У формы сверки своя справка: опции сверки без опций запуска.
+// The verification form has its own help: the verification options without the run options.
 func TestParseVerifyOptsHelp(t *testing.T) {
 	clearEnv(t)
 
 	_, err := parseVerifyOpts([]string{"--help"})
 
 	require.Error(t, err)
-	assert.True(t, isHelp(err), "ошибка — --help")
+	assert.True(t, isHelp(err), "error is --help")
 	assert.Contains(t, err.Error(), "verify [OPTIONS]")
 	assert.Contains(t, err.Error(), "SRC_URI")
 	assert.Contains(t, err.Error(), "--dst-db")

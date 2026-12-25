@@ -13,7 +13,7 @@ import (
 	"github.com/sergey-frv/mongo-replicator/internal/traffic"
 )
 
-// newState — репликатор с файлом состояния в dir (без кластеров: startState их не трогает).
+// newState is a replicator with a state file in dir (without clusters: startState does not touch them).
 func newState(t *testing.T, dir string, tr *traffic.Counters) *Replicator {
 	t.Helper()
 	quietLog(t)
@@ -34,13 +34,13 @@ func TestStartStateNoFile(t *testing.T) {
 	r.startState()
 	s, err := statefile.Load(r.cfg.StateFile)
 
-	require.NoError(t, err, "первая запись — сразу после загрузки")
+	require.NoError(t, err, "the first write comes right after loading")
 	assert.Equal(t, statefile.State{DB: "src", DstDB: "app", Cluster: "h1:27017", Owner: r.owner,
 		StartedAt: r.Status().Started.UTC(), UpdatedAt: s.UpdatedAt, Traffic: traffic.Info{SrcIn: 5}},
 		s)
 	assert.WithinDuration(t, time.Now(), s.UpdatedAt, 5*time.Second)
-	assert.True(t, r.stopState(), "писатель запущен")
-	assert.False(t, r.stopState(), "повторная остановка безвредна")
+	assert.True(t, r.stopState(), "the writer is running")
+	assert.False(t, r.stopState(), "a repeated stop is harmless")
 }
 
 func TestStartStateContinues(t *testing.T) {
@@ -57,11 +57,11 @@ func TestStartStateContinues(t *testing.T) {
 	s, err := statefile.Load(r.cfg.StateFile)
 
 	require.NoError(t, err)
-	assert.Equal(t, traffic.Info{SrcIn: 100, SrcOut: 200, DstIn: 300, DstOut: 407}, s.Traffic, "счёт — от прошлого значения")
+	assert.Equal(t, traffic.Info{SrcIn: 100, SrcOut: 200, DstIn: 300, DstOut: 407}, s.Traffic, "counting continues from the previous value")
 	assert.Equal(t, r.owner, s.Owner)
 }
 
-// Писатель обновляет файл сам, без Run, пока аренда свежая.
+// The writer updates the file by itself, without Run, while the lease is fresh.
 func TestStartStateWriter(t *testing.T) {
 	tr := &traffic.Counters{}
 	r := newState(t, t.TempDir(), tr)
@@ -74,11 +74,11 @@ func TestStartStateWriter(t *testing.T) {
 	require.Eventually(t, func() bool {
 		s, err := statefile.Load(path)
 		return err == nil && s.Traffic.SrcIn == 42
-	}, 5*time.Second, 10*time.Millisecond, "писатель записал счёт в файл")
+	}, 5*time.Second, 10*time.Millisecond, "the writer wrote the counters to the file")
 }
 
-// С устаревшей арендой писатель файл не трогает: базу мог забрать другой процесс
-// с этой машины и писать в тот же файл.
+// With a stale lease the writer does not touch the file: another process on this machine could have
+// taken the database and be writing to the same file.
 func TestStartStateWriterStaleLease(t *testing.T) {
 	tr := &traffic.Counters{}
 	r := newState(t, t.TempDir(), tr)
@@ -95,14 +95,14 @@ func TestStartStateWriterStaleLease(t *testing.T) {
 	assert.Never(t, func() bool {
 		s, err := statefile.Load(path)
 		return err != nil || s.Owner != "other:1:00000000"
-	}, 100*time.Millisecond, 10*time.Millisecond, "файл другого процесса не затёрт")
+	}, 100*time.Millisecond, 10*time.Millisecond, "the file of another process is not overwritten")
 	s, err := statefile.Load(path)
 	require.NoError(t, err)
-	assert.Equal(t, "other:1:00000000", s.Owner, "файл другого процесса не затёрт")
+	assert.Equal(t, "other:1:00000000", s.Owner, "the file of another process is not overwritten")
 }
 
-// Аренда устарела к загрузке (процесс стоял после захвата): файл не читается
-// и не пишется, загрузка — при следующем вызове со свежей арендой.
+// The lease is stale by the time of the load (the process stood still after the acquisition): the
+// file is neither read nor written, the load happens on the next call with a fresh lease.
 func TestStartStateStaleLease(t *testing.T) {
 	r := newState(t, t.TempDir(), &traffic.Counters{})
 	other := statefile.State{DB: "src", DstDB: "app", Cluster: "h1:27017", Owner: "other:1:00000000",
@@ -114,20 +114,20 @@ func TestStartStateStaleLease(t *testing.T) {
 	r.startState()
 	s, err := statefile.Load(r.cfg.StateFile)
 
-	assert.Nil(t, r.stateStop, "писатель не запущен")
+	assert.Nil(t, r.stateStop, "the writer is not running")
 	require.NoError(t, err)
-	assert.Equal(t, other.Owner, s.Owner, "файл другого процесса не затёрт")
+	assert.Equal(t, other.Owner, s.Owner, "the file of another process is not overwritten")
 
 	now := time.Now()
 	r.leaseOK.Store(&now)
 
 	r.startState()
 
-	assert.NotNil(t, r.stateStop, "писатель запущен")
+	assert.NotNil(t, r.stateStop, "the writer is running")
 	assert.Equal(t, other.Traffic, r.stateBase)
 }
 
-// База загружается один раз за процесс: повторный Run файл не перечитывает.
+// The base is loaded once per process: a repeated Run does not read the file again.
 func TestStartStateOnce(t *testing.T) {
 	tr := &traffic.Counters{}
 	r := newState(t, t.TempDir(), tr)
@@ -138,19 +138,19 @@ func TestStartStateOnce(t *testing.T) {
 
 	r.startState()
 
-	assert.Nil(t, r.stateStop, "писатель не перезапущен")
+	assert.Nil(t, r.stateStop, "the writer is not restarted")
 	assert.Equal(t, traffic.Info{}, r.stateBase)
 }
 
-// Аренду между повторами Run забирал другой процесс с этой машины и дописал в файл
-// свой трафик: после retakeState файл перечитывается, к нему прибавляется трафик
-// процесса только после его последней успешной записи.
+// Between repeated Runs the lease was taken by another process on this machine, and it added its
+// traffic to the file: after retakeState the file is read again, and only the traffic of the
+// process after its last successful write is added to it.
 func TestStartStateRetaken(t *testing.T) {
 	tr := &traffic.Counters{}
 	r := newState(t, t.TempDir(), tr)
 	tr.SrcIn.Store(100)
 	r.startState()
-	// другой процесс загрузил наши 100 и добавил свои 500
+	// the other process loaded our 100 and added its own 500
 	require.NoError(t, statefile.Write(r.cfg.StateFile, statefile.State{DB: "src", DstDB: "app", Cluster: "h1:27017",
 		Owner: "other:1:00000000", Traffic: traffic.Info{SrcIn: 600}}))
 	tr.SrcIn.Store(107)
@@ -160,12 +160,12 @@ func TestStartStateRetaken(t *testing.T) {
 	s, err := statefile.Load(r.cfg.StateFile)
 
 	require.NoError(t, err)
-	assert.Equal(t, traffic.Info{SrcIn: 607}, s.Traffic, "трафик другого процесса сохранён, наш не посчитан дважды")
+	assert.Equal(t, traffic.Info{SrcIn: 607}, s.Traffic, "traffic of the other process is kept, ours is not counted twice")
 	assert.Equal(t, r.owner, s.Owner)
-	assert.NotNil(t, r.stateStop, "писатель перезапущен")
+	assert.NotNil(t, r.stateStop, "the writer is restarted")
 }
 
-// Без загрузки retakeState ничего не меняет: загрузка и так впереди.
+// Without a load retakeState changes nothing: the load is still ahead anyway.
 func TestRetakeStateNotLoaded(t *testing.T) {
 	tr := &traffic.Counters{}
 	r := newState(t, t.TempDir(), tr)
@@ -174,15 +174,15 @@ func TestRetakeStateNotLoaded(t *testing.T) {
 	r.retakeState()
 
 	assert.False(t, r.stateLoaded)
-	assert.Equal(t, traffic.Info{}, r.stateFrom, "отсчёт трафика процесса не сдвинут")
+	assert.Equal(t, traffic.Info{}, r.stateFrom, "the starting point of the process traffic did not move")
 }
 
-// Неудачная запись не сдвигает снимок последней записи: в файле его нет, и после
-// retakeState этот трафик прибавится снова.
+// A failed write does not move the snapshot of the last write: the file does not have it, and after
+// retakeState this traffic is added again.
 func TestWriteStateFileFailKeepsSaved(t *testing.T) {
 	tr := &traffic.Counters{}
 	r := newState(t, t.TempDir(), tr)
-	r.cfg.StateFile = filepath.Join(t.TempDir(), "нет", "app.json")
+	r.cfg.StateFile = filepath.Join(t.TempDir(), "missing", "app.json")
 	tr.SrcIn.Store(5)
 
 	r.writeStateFile()
@@ -194,10 +194,10 @@ func TestStartStateMovesAside(t *testing.T) {
 	for _, tc := range []struct {
 		name, content, reason string
 	}{
-		{"битый", `{"traffic": `, "corrupt"},
-		{"другая база источника", `{"db":"other","dst_db":"app","cluster":"h1:27017","traffic":{"src_in":9}}`, "mismatch"},
-		{"другая база цели", `{"db":"src","dst_db":"other","cluster":"h1:27017","traffic":{"src_in":9}}`, "mismatch"},
-		{"другой кластер", `{"db":"src","dst_db":"app","cluster":"h9:27017","traffic":{"src_in":9}}`, "mismatch"},
+		{"corrupt", `{"traffic": `, "corrupt"},
+		{"other source database", `{"db":"other","dst_db":"app","cluster":"h1:27017","traffic":{"src_in":9}}`, "mismatch"},
+		{"other target database", `{"db":"src","dst_db":"other","cluster":"h1:27017","traffic":{"src_in":9}}`, "mismatch"},
+		{"other cluster", `{"db":"src","dst_db":"app","cluster":"h9:27017","traffic":{"src_in":9}}`, "mismatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -208,38 +208,39 @@ func TestStartStateMovesAside(t *testing.T) {
 			s, err := statefile.Load(r.cfg.StateFile)
 
 			require.NoError(t, err)
-			assert.Equal(t, traffic.Info{}, s.Traffic, "счёт с нуля")
+			assert.Equal(t, traffic.Info{}, s.Traffic, "counting from zero")
 			aside, err := filepath.Glob(r.cfg.StateFile + "." + tc.reason + "-*")
 			require.NoError(t, err)
-			require.Len(t, aside, 1, "старый файл перенесён в сторону")
+			require.Len(t, aside, 1, "the old file is moved aside")
 			b, err := os.ReadFile(aside[0])
 			require.NoError(t, err)
-			assert.Equal(t, tc.content, string(b), "история не стёрта")
+			assert.Equal(t, tc.content, string(b), "history is not erased")
 		})
 	}
 }
 
-// Битый файл не перенесён в сторону (на месте имени переноса — каталог): писать
-// в него нельзя — писатель не запускается, файл не тронут.
+// A corrupt file is not moved aside (the name for moving it aside is taken by a directory), so it
+// must not be written to: the writer does not start, the file is untouched.
 func TestStartStateMoveAsideFails(t *testing.T) {
 	r := newState(t, t.TempDir(), &traffic.Counters{})
 	const content = `{"traffic": `
 	require.NoError(t, os.WriteFile(r.cfg.StateFile, []byte(content), 0o600))
 	now := time.Now().UTC()
-	for i := range 3 { // имя переноса — с точностью до секунды
+	for i := range 3 { // the name of a moved file is accurate to a second
 		at := now.Add(time.Duration(i) * time.Second).Format("20060102T150405Z")
 		require.NoError(t, os.Mkdir(r.cfg.StateFile+".corrupt-"+at, 0o750))
 	}
 
 	r.startState()
 
-	assert.Nil(t, r.stateStop, "писатель не запущен")
+	assert.Nil(t, r.stateStop, "the writer is not running")
 	b, err := os.ReadFile(r.cfg.StateFile)
 	require.NoError(t, err)
-	assert.Equal(t, content, string(b), "файл не тронут")
+	assert.Equal(t, content, string(b), "the file is untouched")
 }
 
-// Файл не прочитан (не файл, а каталог): писать в него нельзя — писатель не запускается.
+// The file is not read (it is a directory, not a file), so it must not be written to: the writer
+// does not start.
 func TestStartStateUnreadable(t *testing.T) {
 	r := newState(t, t.TempDir(), &traffic.Counters{})
 	require.NoError(t, os.Mkdir(r.cfg.StateFile, 0o750))

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Проверка copy-schema.js на compose разработки (make test-copy-schema):
-#   1. фикстура it_copy_schema на mongo-src — всё, что есть и в 4.4;
-#   2. copy-schema.js в одноразовом контейнере mongo:8.0 (ради mongosh) на mongo-dst;
-#   3. mongo-replicator verify --schema-only в контейнере app — код 0;
-#   4. удаление it_copy_schema на обеих сторонах.
+# Test of copy-schema.js on the development compose file (make test-copy-schema):
+#   1. fixture it_copy_schema on mongo-src: everything that 4.4 has too;
+#   2. copy-schema.js in a one-off mongo:8.0 container (for mongosh), writing to mongo-dst;
+#   3. mongo-replicator verify --schema-only in the app container: exit code 0;
+#   4. drop of it_copy_schema on both sides.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -12,7 +12,7 @@ db=it_copy_schema
 src_uri='mongodb://mongo-src:27017/?replicaSet=rs8'
 dst_uri='mongodb://mongo-dst:27017/?replicaSet=rsdst'
 
-# mongosh в контейнере сервиса: аргументы — после имени сервиса
+# mongosh in the service container: arguments follow the service name
 mongosh_in() {
 	local svc=$1
 	shift
@@ -25,11 +25,11 @@ cleanup() {
 }
 
 docker compose up -d --wait mongo-src mongo-dst
-# остатки прерванного прогона: copy-schema.js на непустую цель не пишет
+# leftovers of an interrupted run: copy-schema.js does not write to a non-empty target
 cleanup
 trap cleanup EXIT
 
-echo '--- фикстура на mongo-src'
+echo '--- fixture on mongo-src'
 mongosh_in mongo-src "$db" --eval '
 db.createCollection("capped", {capped: true, size: 1048576, max: 1000});
 db.createCollection("validated", {
@@ -48,7 +48,7 @@ db.createView("active_names", "active_users", [{$project: {name: 1}}]);
 db.createView("active_users", "users", [{$match: {active: true}}]);
 '
 
-echo '--- copy-schema.js на mongo-dst'
+echo '--- copy-schema.js to mongo-dst'
 docker compose run --rm --no-deps -T \
 	-v "$PWD/deploy/rehearsal:/rehearsal:ro" \
 	-e SRC_URI="$src_uri" -e DST_URI="$dst_uri" -e DB="$db" \

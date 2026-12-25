@@ -23,27 +23,27 @@ test:
 	docker compose run --rm --no-deps app /bin/sh -c "\
 		CGO_ENABLED=1 go test -race -v -timeout=\"300s\" ./..."
 
-# -count=1: иначе go-build-cache отдаёт (cached) без обращения к MongoDB
-# -p 1: пакеты не параллельно — тесты делят кластеры, а тесты аренды
-# чувствительны ко времени и нагрузке
+# -count=1: otherwise go-build-cache returns (cached) without contacting MongoDB
+# -p 1: packages do not run in parallel: the tests share the clusters, and the lease tests
+# are sensitive to timing and load
 .PHONY: test-integration
 test-integration:
 	docker compose run --rm app /bin/sh -c "\
 		CGO_ENABLED=1 go test -count=1 -race -v -p 1 -timeout=\"600s\" -tags integration ./..."
 
-# copy-schema.js стенда репетиции: фикстура на mongo-src, копия на mongo-dst,
-# verify --schema-only — код 0
+# copy-schema.js of the rehearsal stand: fixture on mongo-src, copy on mongo-dst,
+# verify --schema-only with exit code 0
 .PHONY: test-copy-schema
 test-copy-schema:
 	./deploy/rehearsal/test-copy-schema.sh
 
-# без --start-ts на пустом чекпойнте Run вернёт ErrNoStartPoint
+# without --start-ts and without a checkpoint, Run returns ErrNoStartPoint
 .PHONY: run
 run:
 	docker compose run --rm app /bin/sh -c "\
 		go run -ldflags \"-X main.revision=$(REVISION)\" ./cmd/mongo-replicator --log-level debug --db test --start-ts \$$(date +%s)"
 
-# у mongo-образов VOLUME /data/db — без -v остаются анонимные тома
+# mongo images declare VOLUME /data/db: without -v, anonymous volumes are left behind
 .PHONY: down
 down:
 	docker compose down -v

@@ -10,8 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Вторая блокировка того же файла, пока держится первая, — ErrLocked; после
-// освобождения — успех.
+// A second lock of the same file while the first one is held is ErrLocked; after the release it succeeds.
 func TestLock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.lock")
 	unlock, err := lock(path)

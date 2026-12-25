@@ -14,36 +14,37 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// createColl создаёт в базе db коллекцию или view name командой create с опциями opts.
+// createColl creates in the database db a collection or view name with the create command and the
+// options opts.
 func createColl(ctx context.Context, t *testing.T, c *mongo.Client, db, name string, opts ...bson.E) {
 	t.Helper()
 	require.NoError(t, c.Database(db).RunCommand(ctx, append(bson.D{{Key: "create", Value: name}}, opts...)).Err(),
 		"create %s.%s", db, name)
 }
 
-// createBoth — createColl на источнике и на цели.
+// createBoth is createColl on the source and on the target.
 func createBoth(ctx context.Context, t *testing.T, db, name string, opts ...bson.E) {
 	t.Helper()
 	createColl(ctx, t, srcClient, db, name, opts...)
 	createColl(ctx, t, dstClient, db, name, opts...)
 }
 
-// createIndex создаёт индекс коллекции db.coll.
+// createIndex creates an index of the collection db.coll.
 func createIndex(ctx context.Context, t *testing.T, c *mongo.Client, db, coll string, ix mongo.IndexModel) {
 	t.Helper()
 	_, err := c.Database(db).Collection(coll).Indexes().CreateOne(ctx, ix)
-	require.NoError(t, err, "индекс %s.%s", db, coll)
+	require.NoError(t, err, "index %s.%s", db, coll)
 }
 
-// indexBoth — createIndex на источнике и на цели.
+// indexBoth is createIndex on the source and on the target.
 func indexBoth(ctx context.Context, t *testing.T, db, coll string, ix mongo.IndexModel) {
 	t.Helper()
 	createIndex(ctx, t, srcClient, db, coll, ix)
 	createIndex(ctx, t, dstClient, db, coll, ix)
 }
 
-// Одинаковая схема разных видов (опции, collation, индексы, view) — без
-// расхождений; служебная коллекция чекпойнта на цели и system.views не считаются.
+// The same schema of different kinds (options, collation, indexes, view) gives no mismatches; the
+// reserved checkpoint collection on the target and system.views are not counted.
 func TestIntegrationSchemaEqual(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -78,7 +79,7 @@ func TestIntegrationSchemaMissingIndex(t *testing.T) {
 	diffs, err := checkSchema(ctx, srcClient, dstClient, db, db, nil)
 
 	require.NoError(t, err)
-	assert.Equal(t, []SchemaDiff{{NS: db + ".items", Reason: "индекс a_1: нет на цели"}}, diffs)
+	assert.Equal(t, []SchemaDiff{{NS: db + ".items", Reason: "index a_1: missing on the target"}}, diffs)
 }
 
 func TestIntegrationSchemaValidator(t *testing.T) {
@@ -91,7 +92,7 @@ func TestIntegrationSchemaValidator(t *testing.T) {
 	diffs, err := checkSchema(ctx, srcClient, dstClient, db, db, nil)
 
 	require.NoError(t, err)
-	assert.Equal(t, []SchemaDiff{{NS: db + ".items", Reason: "опции различаются: validator"}}, diffs)
+	assert.Equal(t, []SchemaDiff{{NS: db + ".items", Reason: "options differ: validator"}}, diffs)
 }
 
 func TestIntegrationSchemaExtraOnTarget(t *testing.T) {
@@ -104,10 +105,10 @@ func TestIntegrationSchemaExtraOnTarget(t *testing.T) {
 	diffs, err := checkSchema(ctx, srcClient, dstClient, db, db, nil)
 
 	require.NoError(t, err)
-	assert.Equal(t, []SchemaDiff{{NS: db + ".extra", Reason: "лишняя на цели"}}, diffs)
+	assert.Equal(t, []SchemaDiff{{NS: db + ".extra", Reason: "extra on the target"}}, diffs)
 }
 
-// view: другой pipeline на цели и view, которого на цели нет.
+// view: a different pipeline on the target, and a view that the target does not have.
 func TestIntegrationSchemaView(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -123,13 +124,13 @@ func TestIntegrationSchemaView(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []SchemaDiff{
-		{NS: db + ".active", Reason: "опции различаются: pipeline"},
-		{NS: db + ".all", Reason: "нет на цели"},
+		{NS: db + ".active", Reason: "options differ: pipeline"},
+		{NS: db + ".all", Reason: "missing on the target"},
 	}, diffs)
 }
 
-// Коллекция создана в потоке: репликатор создал её без опций источника —
-// известное ограничение, а не дефект.
+// A collection created in the stream: the replicator created it without the options of the source,
+// which is a known limitation, not a defect.
 func TestIntegrationSchemaCreatedKnown(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -140,10 +141,10 @@ func TestIntegrationSchemaCreatedKnown(t *testing.T) {
 	diffs, err := checkSchema(ctx, srcClient, dstClient, db, db, map[string]bool{"log": true})
 
 	require.NoError(t, err)
-	assert.Equal(t, []SchemaDiff{{NS: db + ".log", Reason: "опции различаются: capped, size", Known: true}}, diffs)
+	assert.Equal(t, []SchemaDiff{{NS: db + ".log", Reason: "options differ: capped, size", Known: true}}, diffs)
 }
 
-// finalRun — finalSchema в горутине.
+// finalRun is finalSchema in a goroutine.
 type finalRun struct {
 	done  chan struct{}
 	diffs []SchemaDiff
@@ -162,7 +163,8 @@ func startFinalSchema(ctx context.Context, t *testing.T, db string) *finalRun {
 	return fr
 }
 
-// returned — finalSchema вернулся; без t — для условий Eventually и Never.
+// returned reports whether finalSchema has returned; without t, for Eventually and Never
+// conditions.
 func (fr *finalRun) returned() bool {
 	select {
 	case <-fr.done:
@@ -172,20 +174,19 @@ func (fr *finalRun) returned() bool {
 	}
 }
 
-// wait ждёт возврата finalSchema.
+// wait waits until finalSchema returns.
 func (fr *finalRun) wait(t *testing.T) ([]SchemaDiff, error) {
 	t.Helper()
 	select {
 	case <-fr.done:
 	case <-time.After(waitTimeout):
-		require.FailNow(t, "finalSchema не вернулся")
+		require.FailNow(t, "finalSchema did not return")
 	}
 	return fr.diffs, fr.err
 }
 
-// Итоговая схема: расхождение из-за лага репликатора (индекс источника ещё не
-// применён) — сверка ждёт, пока чекпойнт пройдёт схему источника, и
-// расхождения нет.
+// Final schema: a mismatch because of the replicator lag (an index of the source is not applied
+// yet): the check waits until the checkpoint passes the source schema, and there is no mismatch.
 func TestIntegrationSchemaFinalWaitsCheckpoint(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -196,8 +197,8 @@ func TestIntegrationSchemaFinalWaitsCheckpoint(t *testing.T) {
 	writeCkpt(t, db, srcNow(t))
 	fr := startFinalSchema(ctx, t, db)
 
-	assert.Never(t, fr.returned, 2*time.Second, 50*time.Millisecond, "итоговая схема не ждёт чекпойнт")
-	createIndex(ctx, t, dstClient, db, "items", ix) // репликатор применил индекс
+	assert.Never(t, fr.returned, 2*time.Second, 50*time.Millisecond, "the final schema check does not wait for the checkpoint")
+	createIndex(ctx, t, dstClient, db, "items", ix) // the replicator has applied the index
 	followCkpt(t, db)
 	diffs, err := fr.wait(t)
 
@@ -205,8 +206,7 @@ func TestIntegrationSchemaFinalWaitsCheckpoint(t *testing.T) {
 	assert.Empty(t, diffs)
 }
 
-// Итоговая схема: чекпойнт прошёл схему источника, а расхождение осталось —
-// дефект.
+// Final schema: the checkpoint has passed the source schema, but the mismatch remains: a defect.
 func TestIntegrationSchemaFinalDefect(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -218,11 +218,11 @@ func TestIntegrationSchemaFinalDefect(t *testing.T) {
 	diffs, err := startFinalSchema(ctx, t, db).wait(t)
 
 	require.NoError(t, err)
-	assert.Equal(t, []SchemaDiff{{NS: db + ".items", Reason: "индекс a_1: нет на цели"}}, diffs)
+	assert.Equal(t, []SchemaDiff{{NS: db + ".items", Reason: "index a_1: missing on the target"}}, diffs)
 }
 
-// Итоговая схема: чекпойнт не дошёл до схемы источника (репликатор
-// остановлен) — расхождения первого чтения, без ошибки.
+// Final schema: the checkpoint has not reached the source schema (the replicator is stopped): the
+// mismatches of the first read, without an error.
 func TestIntegrationSchemaFinalCheckpointBehind(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -236,5 +236,5 @@ func TestIntegrationSchemaFinalCheckpointBehind(t *testing.T) {
 	diffs, err := startFinalSchema(fctx, t, db).wait(t)
 
 	require.NoError(t, err)
-	assert.Equal(t, []SchemaDiff{{NS: db + ".items", Reason: "индекс a_1: нет на цели"}}, diffs)
+	assert.Equal(t, []SchemaDiff{{NS: db + ".items", Reason: "index a_1: missing on the target"}}, diffs)
 }

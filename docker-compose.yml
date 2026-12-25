@@ -3,7 +3,7 @@ services:
     image: mongo:8.0
     command: --replSet rs8 --bind_ip_all
     healthcheck:
-      # rs.status().ok = 1 ещё в STARTUP2/SECONDARY, а --eval всегда exit 0 — поэтому явный quit по isWritablePrimary
+      # rs.status().ok is 1 already in STARTUP2/SECONDARY, and --eval always exits with 0, hence the explicit quit by isWritablePrimary
       test:
         - CMD
         - mongosh
@@ -28,7 +28,7 @@ services:
       start_period: 30s
       retries: 30
 
-  # сетевые интеграционные тесты: прокси src (27001) и dst (27002) создаёт TestMain
+  # network integration tests: TestMain creates the src (27001) and dst (27002) proxies
   toxiproxy:
     image: ghcr.io/shopify/toxiproxy:2.12.0
 
@@ -45,7 +45,7 @@ services:
       DST_URI: mongodb://mongo-dst:27017/?replicaSet=rsdst
       IT_SRC_URI: mongodb://mongo-src:27017/?replicaSet=rs8
       IT_DST_URI: mongodb://mongo-dst:27017/?replicaSet=rsdst
-      # directConnection=true: иначе драйвер пойдёт к узлу по адресу из конфигурации replica set мимо прокси
+      # directConnection=true: otherwise the driver connects to the node address from the replica set configuration, bypassing the proxy
       IT_PROXY_API: http://toxiproxy:8474
       IT_SRC_PROXY_URI: mongodb://toxiproxy:27001/?directConnection=true&heartbeatFrequencyMS=500&connectTimeoutMS=2000&serverSelectionTimeoutMS=2000
       IT_DST_PROXY_URI: mongodb://toxiproxy:27002/?directConnection=true&heartbeatFrequencyMS=500&connectTimeoutMS=2000&serverSelectionTimeoutMS=2000
@@ -54,7 +54,7 @@ services:
         condition: service_healthy
       mongo-dst:
         condition: service_healthy
-      # образ без healthcheck: готовность API ждёт TestMain
+      # the image has no healthcheck: TestMain waits until the API is ready
       toxiproxy:
         condition: service_started
 

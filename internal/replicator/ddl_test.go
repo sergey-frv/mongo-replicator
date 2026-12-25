@@ -24,26 +24,26 @@ func TestDDLDescriptionParsing(t *testing.T) {
 	ev := decodeEvent(t, raw)
 
 	assert.Equal(t, "shop.a", ev.NS.String(), "ns")
-	require.NotNil(t, ev.To, "to не разобран")
+	require.NotNil(t, ev.To, "to is not decoded")
 	assert.Equal(t, "shop.b", ev.To.String(), "to")
 	specs, err := ev.OpDesc.Lookup("indexes").Array().Values()
 	require.NoError(t, err, "indexes")
 	require.Len(t, specs, 1, "indexes")
-	assert.Equal(t, "x_1", specs[0].Document().Lookup("name").StringValue(), "имя индекса")
+	assert.Equal(t, "x_1", specs[0].Document().Lookup("name").StringValue(), "index name")
 	_, err = ev.OpDesc.LookupErr("viewOn")
-	assert.ErrorIs(t, err, bsoncore.ErrElementNotFound, "viewOn должен отсутствовать")
+	assert.ErrorIs(t, err, bsoncore.ErrElementNotFound, "viewOn must be absent")
 }
 
-// rename в служебное имя и из него — перманентная ошибка ещё до проверки аренды
-// (аренды здесь нет вовсе) и без похода на цель.
+// A rename to the reserved name or from it is a permanent error even before the lease check (there
+// is no lease here at all) and without going to the target.
 func TestApplyDDLRenameReserved(t *testing.T) {
 	cases := []struct {
 		name     string
 		from, to namespace
 	}{
-		{"в служебное имя", namespace{"d", "foo"}, namespace{"d", ckptColl}},
-		{"из служебного имени", namespace{"d", ckptColl}, namespace{"d", "foo"}},
-		{"из другой базы в служебное", namespace{"other", "foo"}, namespace{"d", ckptColl}},
+		{"to the reserved name", namespace{"d", "foo"}, namespace{"d", ckptColl}},
+		{"from the reserved name", namespace{"d", ckptColl}, namespace{"d", "foo"}},
+		{"from another database to the reserved name", namespace{"other", "foo"}, namespace{"d", ckptColl}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -60,14 +60,14 @@ func TestApplyDDLRenameReserved(t *testing.T) {
 	}
 }
 
-// Обычный rename доходит до проверки аренды (аренды нет — errLeaseExpiring).
+// An ordinary rename gets to the lease check (there is no lease: errLeaseExpiring).
 func TestApplyDDLRenameChecksLease(t *testing.T) {
 	r := New(nil, nil, Config{DB: "d"})
 	ev := event{OperationType: "rename", NS: namespace{"d", "a"}, To: &namespace{"d", "b"}}
 
 	err := r.applyDDL(context.Background(), &ev)
 
-	require.ErrorIs(t, err, errLeaseExpiring, "обычный rename доходит до проверки аренды")
+	require.ErrorIs(t, err, errLeaseExpiring, "an ordinary rename reaches the lease check")
 }
 
 func TestIsTempColl(t *testing.T) {
@@ -79,7 +79,7 @@ func TestIsTempColl(t *testing.T) {
 		"tmp.mr.x":                      false,
 		"tmpAb12C.renameCollection":     true,
 		"tmpAb12C.convertToCapped.c":    true,
-		"tmpAb12C.convertToCapped.a\nb": true, // имя коллекции может содержать \n
+		"tmpAb12C.convertToCapped.a\nb": true, // a collection name may contain \n
 		"tmp.backup":                    false,
 		"tmp":                           false,
 		"tmpAb12C.other":                false,

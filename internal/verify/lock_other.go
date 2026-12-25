@@ -2,6 +2,6 @@
 
 package verify
 
-// lock — flock есть только на Unix (кроме AIX); без него второй одновременный
-// запуск сверки той же базы не отвергается.
+// lock: flock exists only on Unix (except AIX); without it a second simultaneous run of the
+// verification of the same database is not rejected.
 func lock(string) (unlock func(), err error) { return func() {}, nil }

@@ -17,44 +17,46 @@ import (
 )
 
 var (
-	// ErrLocked — файл позиции занят другим процессом сверки.
-	ErrLocked = errors.New("сверка этой базы уже запущена")
-	// ErrPositionMismatch — файл позиции записан для другой пары баз или других
-	// кластеров, а --since не задана: файл не переносится.
-	ErrPositionMismatch = errors.New("файл позиции сверки записан для другой пары баз или других кластеров")
-	// errReportCorrupt — файл отчёта не разбирается как JSON.
-	errReportCorrupt = errors.New("отчёт сверки повреждён")
-	// errReportIncomplete — в отчёте (нет файла, битый, усечён) меньше записей,
-	// чем учли счётчики позиции.
-	errReportIncomplete = errors.New("в отчёте сверки меньше записей, чем учла позиция")
+	// ErrLocked means that the position file is held by another verification process.
+	ErrLocked = errors.New("verification of this database is already running")
+	// ErrPositionMismatch means that the position file was written for another pair of databases or
+	// other clusters, and --since is not set: the file is not moved aside.
+	ErrPositionMismatch = errors.New("position file belongs to another pair of databases or to other clusters")
+	// errReportCorrupt means that the report file cannot be parsed as JSON.
+	errReportCorrupt = errors.New("verification report is corrupt")
+	// errReportIncomplete means that the report (no file, corrupt, truncated) has fewer entries
+	// than the counters of the position have counted.
+	errReportIncomplete = errors.New("verification report has fewer entries than the position has counted")
 )
 
 const (
-	// reportLimit — предел записей в файле отчёта; счётчик в позиции — полный.
+	// reportLimit is the limit of entries in a report file; the counter in the position is complete.
 	reportLimit = 10_000
-	// reportDocMax — предел расширенного JSON документа в отчёте, байт.
+	// reportDocMax is the limit of the extended JSON of a document in a report, in bytes.
 	reportDocMax = 4 << 10
-	// filePerm — права файлов сверки: в отчётах — документы баз, а сводка
-	// репликатора файлы verify/ не читает, группе общего --state-dir они не нужны.
+	// filePerm is the mode of the verification files: the reports contain documents of the
+	// databases, and the summary of the replicator does not read the files of verify/, so the group
+	// of a shared --state-dir does not need them.
 	filePerm = 0o600
 )
 
-// paths — файлы сверки одной базы цели в <state-dir>/verify/. Подкаталог, а не
-// корень --state-dir: файл с именем файла состояния репликатор загрузил бы и
-// перезаписал, а statefile.Summary посчитал бы процессом (каталоги он пропускает).
+// paths holds the verification files of one target database in <state-dir>/verify/. A subdirectory,
+// not the root of --state-dir: a file with the name of the state file would be loaded and
+// overwritten by the replicator, and statefile.Summary would count it as a process (it skips
+// directories).
 type paths struct {
-	position   string // <имя>.json
-	lock       string // <имя>.lock
-	defects    string // <имя>.defects.json
-	unverified string // <имя>.unverified.json
+	position   string // <name>.json
+	lock       string // <name>.lock
+	defects    string // <name>.defects.json
+	unverified string // <name>.unverified.json
 }
 
-// positionPaths — файлы сверки базы dstDB цели dstURI и ключ кластера цели;
-// каталог создаётся. Имя — statefile.Name без ".json".
+// positionPaths returns the verification files of the database dstDB of the target dstURI and the
+// key of the target cluster; the directory is created. The name is statefile.Name without ".json".
 func positionPaths(stateDir, dstDB, dstURI string) (paths, string, error) {
 	dir := filepath.Join(stateDir, "verify")
 	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return paths{}, "", fmt.Errorf("каталог сверки: %w", err)
+		return paths{}, "", fmt.Errorf("verification directory: %w", err)
 	}
 	name, cluster := statefile.Name(dstDB, dstURI)
 	base := filepath.Join(dir, strings.TrimSuffix(name, ".json"))
@@ -66,8 +68,8 @@ func positionPaths(stateDir, dstDB, dstURI string) (paths, string, error) {
 	}, cluster, nil
 }
 
-// ident — пара баз и кластеры, для которых записана позиция. Токен потока
-// принадлежит источнику, поэтому важен и его кластер.
+// ident is the pair of databases and the clusters the position was written for. The stream token
+// belongs to the source, so its cluster matters too.
 type ident struct {
 	DB         string `json:"db"`
 	DstDB      string `json:"dst_db"`
@@ -75,7 +77,7 @@ type ident struct {
 	SrcCluster string `json:"src_cluster"`
 }
 
-// counts — счётчики сверки, накопленные по всем запускам.
+// counts holds the verification counters accumulated over all runs.
 type counts struct {
 	Checked    int64 `json:"checked"`
 	Matched    int64 `json:"matched"`
@@ -84,18 +86,18 @@ type counts struct {
 	SampledOut int64 `json:"sampled_out"`
 }
 
-// position — состояние сверки для продолжения после перезапуска.
+// position is the state of the verification for resuming after a restart.
 type position struct {
 	ident
-	Since      int64          // --since первого запуска, unix-сек
-	Token      bson.Raw       // токен потока сверки; nil — поток не начат
-	StreamTime bson.Timestamp // время последнего события потока
-	Pending    []*item        // непроверенные ключи
-	Created    []string       // коллекции, созданные в потоке (сверка схемы)
+	Since      int64          // --since of the first run, unix seconds
+	Token      bson.Raw       // token of the verification stream; nil means the stream has not been started
+	StreamTime bson.Timestamp // time of the last stream token; it advances without events too
+	Pending    []*item        // unchecked keys
+	Created    []string       // collections created in the stream (schema check)
 	Counts     counts
 }
 
-// jsonTS — bson.Timestamp в файле позиции.
+// jsonTS is a bson.Timestamp in the position file.
 type jsonTS struct {
 	T uint32 `json:"t"`
 	I uint32 `json:"i"`
@@ -104,7 +106,7 @@ type jsonTS struct {
 func tsJSON(t bson.Timestamp) jsonTS { return jsonTS{T: t.T, I: t.I} }
 func (t jsonTS) ts() bson.Timestamp  { return bson.Timestamp{T: t.T, I: t.I} }
 
-// pendingJSON — непроверенный ключ в файле позиции.
+// pendingJSON is an unchecked key in the position file.
 type pendingJSON struct {
 	NS    string          `json:"ns"`
 	ID    json.RawMessage `json:"id"`
@@ -113,7 +115,7 @@ type pendingJSON struct {
 	Tries int             `json:"tries"`
 }
 
-// positionJSON — файл позиции.
+// positionJSON is the position file.
 type positionJSON struct {
 	ident
 	Since      int64           `json:"since"`
@@ -124,8 +126,8 @@ type positionJSON struct {
 	Counts     counts          `json:"counts"`
 }
 
-// valueJSON — значение в canonical extended JSON: тип сохраняется ($numberInt,
-// $numberLong, $oid…), и после чтения valueFromJSON ключ совпадает побайтно.
+// valueJSON is a value in canonical extended JSON: the type is preserved ($numberInt, $numberLong,
+// $oid…), and after reading with valueFromJSON the key matches byte for byte.
 func valueJSON(v bson.RawValue) (json.RawMessage, error) {
 	b, err := bson.MarshalExtJSON(bson.D{{Key: "v", Value: v}}, true, false)
 	if err != nil {
@@ -140,7 +142,7 @@ func valueJSON(v bson.RawValue) (json.RawMessage, error) {
 	return w.V, nil
 }
 
-// valueFromJSON — значение из canonical extended JSON (valueJSON).
+// valueFromJSON is a value from canonical extended JSON (valueJSON).
 func valueFromJSON(m json.RawMessage) (bson.RawValue, error) {
 	var doc bson.Raw
 	if err := bson.UnmarshalExtJSON([]byte(`{"v":`+string(m)+`}`), true, &doc); err != nil {
@@ -149,7 +151,7 @@ func valueFromJSON(m json.RawMessage) (bson.RawValue, error) {
 	return doc.LookupErr("v")
 }
 
-// writePosition заменяет файл позиции целиком (statefile.WriteJSON).
+// writePosition replaces the whole position file (statefile.WriteJSON).
 func writePosition(path string, p *position) error {
 	f := positionJSON{
 		ident: p.ident, Since: p.Since, StreamTime: tsJSON(p.StreamTime),
@@ -158,26 +160,26 @@ func writePosition(path string, p *position) error {
 	if p.Token != nil {
 		tok, err := bson.MarshalExtJSON(p.Token, true, false)
 		if err != nil {
-			return fmt.Errorf("файл позиции сверки: токен: %w", err)
+			return fmt.Errorf("position file: token: %w", err)
 		}
 		f.Token = tok
 	}
 	for _, it := range p.Pending {
 		id, err := valueJSON(it.id)
 		if err != nil {
-			return fmt.Errorf("файл позиции сверки: _id: %w", err)
+			return fmt.Errorf("position file: _id: %w", err)
 		}
 		f.Pending = append(f.Pending, pendingJSON{
 			NS: it.ns, ID: id, First: tsJSON(it.first), Last: tsJSON(it.last), Tries: it.tries,
 		})
 	}
 	if err := statefile.WriteJSON(path, f, filePerm); err != nil {
-		return fmt.Errorf("файл позиции сверки: %w", err)
+		return fmt.Errorf("position file: %w", err)
 	}
 	return nil
 }
 
-// parsePosition разбирает файл позиции; ошибка — файл повреждён.
+// parsePosition parses the position file; an error means that the file is corrupt.
 func parsePosition(b []byte) (*position, error) {
 	var f positionJSON
 	if err := json.Unmarshal(b, &f); err != nil {
@@ -189,13 +191,13 @@ func parsePosition(b []byte) (*position, error) {
 	}
 	if f.Token != nil {
 		if err := bson.UnmarshalExtJSON(f.Token, true, &p.Token); err != nil {
-			return nil, fmt.Errorf("токен: %w", err)
+			return nil, fmt.Errorf("token: %w", err)
 		}
 	}
 	for _, pj := range f.Pending {
 		id, err := valueFromJSON(pj.ID)
 		if err != nil {
-			return nil, fmt.Errorf("_id ключа %s: %w", pj.NS, err)
+			return nil, fmt.Errorf("_id of key %s: %w", pj.NS, err)
 		}
 		p.Pending = append(p.Pending, &item{
 			ns: pj.NS, id: id, first: pj.First.ts(), last: pj.Last.ts(), tries: pj.Tries,
@@ -204,56 +206,57 @@ func parsePosition(b []byte) (*position, error) {
 	return p, nil
 }
 
-// loadPosition читает позицию сверки files.position для want. nil без ошибки —
-// позиции нет: файла нет, или он битый, или (при fresh — задана --since)
-// записан для другой пары баз или других кластеров — тогда он переносится в
-// сторону (statefile.MoveAside) с WARN, и сверка начинается с --since. Без
-// fresh файл другой сверки — ErrPositionMismatch, файл остаётся: опечатка в
-// опциях не отрывает позицию. Не перенесённый файл — ошибка: следующая запись
-// затёрла бы его. Начало заново (позиция перенесена или её нет при fresh)
-// переносит и отчёты прошлой сверки (moveReportsAside).
+// loadPosition reads the verification position files.position for want. nil without an error means
+// that there is no position: there is no file, or it is corrupt, or (with fresh: --since is set) it
+// was written for another pair of databases or other clusters; then it is moved aside
+// (statefile.MoveAside) with a WARN, and the verification starts from --since; without --since the
+// run then ends with ErrNoSince. Without fresh, a file of another verification is
+// ErrPositionMismatch, and the file stays: a typo in the options does not detach the position. A
+// file that was not moved aside is an error: the next write would overwrite it. Starting over (the
+// position was moved aside, or there is none with fresh) also moves the reports of the previous
+// verification aside (moveReportsAside).
 func loadPosition(files paths, want ident, fresh bool) (*position, error) {
 	b, err := os.ReadFile(files.position)
 	if errors.Is(err, fs.ErrNotExist) {
 		if !fresh {
-			return nil, nil // без --since сверка не начнётся (ErrNoSince): отчёты не трогаем
+			return nil, nil // without --since the verification will not start (ErrNoSince): do not touch the reports
 		}
 		return nil, moveReportsAside(files, "previous")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("файл позиции сверки: %w", err)
+		return nil, fmt.Errorf("position file: %w", err)
 	}
 	p, err := parsePosition(b)
 	var reason, msg string
 	switch {
 	case err != nil:
-		reason, msg = "corrupt", "файл позиции сверки повреждён"
+		reason, msg = "corrupt", "position file is corrupt"
 	case p.ident != want && !fresh:
-		return nil, fmt.Errorf("%w: %s — %q → %q (цель %s, источник %s)",
+		return nil, fmt.Errorf("%w: %s: %q → %q (target %s, source %s)",
 			ErrPositionMismatch, files.position, p.DB, p.DstDB, p.Cluster, p.SrcCluster)
 	case p.ident != want:
-		reason, msg = "mismatch", fmt.Sprintf("файл позиции сверки записан для %q → %q (цель %s, источник %s)",
+		reason, msg = "mismatch", fmt.Sprintf("position file belongs to %q → %q (target %s, source %s)",
 			p.DB, p.DstDB, p.Cluster, p.SrcCluster)
 	default:
 		return p, nil
 	}
-	// отчёты — до позиции: не перенесённый отчёт оставляет позицию на месте, и
-	// следующий запуск повторит перенос
+	// the reports are moved before the position: a report that was not moved aside leaves the
+	// position in place, and the next run will repeat the move
 	if mvErr := moveReportsAside(files, reason); mvErr != nil {
 		return nil, mvErr
 	}
 	to, mvErr := statefile.MoveAside(files.position, reason)
 	if mvErr != nil {
-		return nil, fmt.Errorf("%s, но не перенесён: %w", msg, mvErr)
+		return nil, fmt.Errorf("%s, but not moved aside: %w", msg, mvErr)
 	}
-	log.Warn().Err(err).Str("file", files.position).Str("moved_to", to).Msg(msg + ": перенесён в сторону, сверка — с --since")
+	log.Warn().Err(err).Str("file", files.position).Str("moved_to", to).Msg(msg + ": moved aside, the verification starts over and needs --since")
 	return nil, nil
 }
 
-// moveReportsAside переносит отчёты прошлой сверки в сторону с причиной reason:
-// новая сверка пишет отчёты с нуля, и первая запись затёрла бы записи, которых
-// больше нигде нет (их ключи — только для --ids). Отчёта нет — пропуск; не
-// перенесённый — ошибка.
+// moveReportsAside moves the reports of the previous verification aside with the given reason: a
+// new verification writes the reports from scratch, and the first write would overwrite entries
+// that are nowhere else (their keys are only for --ids). If there is no report, it is skipped; one
+// that was not moved aside is an error.
 func moveReportsAside(files paths, reason string) error {
 	for _, path := range []string{files.defects, files.unverified} {
 		to, err := statefile.MoveAside(path, reason)
@@ -261,16 +264,16 @@ func moveReportsAside(files paths, reason string) error {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("отчёт прошлой сверки не перенесён: %w", err)
+			return fmt.Errorf("previous verification report not moved aside: %w", err)
 		}
-		log.Warn().Str("file", path).Str("moved_to", to).Msg("отчёт прошлой сверки перенесён в сторону")
+		log.Warn().Str("file", path).Str("moved_to", to).Msg("previous verification report moved aside")
 	}
 	return nil
 }
 
-// reportEntry — запись файла отчёта (дефекты, «не проверено»). Документы — в
-// canonical extended JSON (видна разница типов), обрезанные до reportDocMax;
-// null — документа нет.
+// reportEntry is an entry of a report file (defects or unverified keys). The documents are in canonical
+// extended JSON (the difference in types is visible), truncated to reportDocMax; null means that
+// there is no document.
 type reportEntry struct {
 	NS     string          `json:"ns"`
 	ID     json.RawMessage `json:"id"`
@@ -279,31 +282,31 @@ type reportEntry struct {
 	Dst    *string         `json:"dst"`
 }
 
-// report — записи одного файла отчёта, не больше reportLimit.
+// report holds the entries of one report file, at most reportLimit.
 type report []reportEntry
 
-// add добавляет запись, если предел не достигнут.
+// add adds an entry if the limit has not been reached.
 func (r *report) add(ns string, id bson.RawValue, reason string, src, dst bson.Raw) error {
 	if len(*r) >= reportLimit {
 		return nil
 	}
 	idJSON, err := valueJSON(id)
 	if err != nil {
-		return fmt.Errorf("отчёт сверки: _id: %w", err)
+		return fmt.Errorf("verification report: _id: %w", err)
 	}
 	e := reportEntry{NS: ns, ID: idJSON, Reason: reason}
 	if e.Src, err = docJSON(src); err != nil {
-		return fmt.Errorf("отчёт сверки: документ источника: %w", err)
+		return fmt.Errorf("verification report: source document: %w", err)
 	}
 	if e.Dst, err = docJSON(dst); err != nil {
-		return fmt.Errorf("отчёт сверки: документ цели: %w", err)
+		return fmt.Errorf("verification report: target document: %w", err)
 	}
 	*r = append(*r, e)
 	return nil
 }
 
-// docJSON — документ в canonical extended JSON, обрезанный до reportDocMax
-// байт; nil — документа нет.
+// docJSON is a document in canonical extended JSON, truncated to reportDocMax bytes; nil means that
+// there is no document.
 func docJSON(d bson.Raw) (*string, error) {
 	if d == nil {
 		return nil, nil
@@ -316,7 +319,7 @@ func docJSON(d bson.Raw) (*string, error) {
 	return &s, nil
 }
 
-// truncate обрезает s до n байт по границе руны, с «…» в конце.
+// truncate cuts s to n bytes at a rune boundary, with "…" at the end.
 func truncate(s string, n int) string {
 	const more = "…"
 	if len(s) <= n {
@@ -329,23 +332,23 @@ func truncate(s string, n int) string {
 	return s[:cut] + more
 }
 
-// writeReport заменяет файл отчёта целиком; пустой отчёт — "[]", чтобы не
-// остался отчёт прошлого запуска.
+// writeReport replaces the whole report file; an empty report is "[]", so that the report of the
+// previous run does not remain.
 func writeReport(path string, r report) error {
 	if r == nil {
 		r = report{}
 	}
 	if err := statefile.WriteJSON(path, r, filePerm); err != nil {
-		return fmt.Errorf("отчёт сверки: %w", err)
+		return fmt.Errorf("verification report: %w", err)
 	}
 	return nil
 }
 
-// readReport читает файл отчёта (для --ids).
+// readReport reads a report file (for --ids).
 func readReport(path string) (report, error) {
-	b, err := os.ReadFile(path) //nolint:gosec // путь из --ids
+	b, err := os.ReadFile(path) //nolint:gosec // the path comes from --ids
 	if err != nil {
-		return nil, fmt.Errorf("отчёт сверки: %w", err)
+		return nil, fmt.Errorf("verification report: %w", err)
 	}
 	var r report
 	if err := json.Unmarshal(b, &r); err != nil {
@@ -354,11 +357,11 @@ func readReport(path string) (report, error) {
 	return r, nil
 }
 
-// id — _id записи отчёта.
+// id is the _id of the report entry.
 func (e reportEntry) id() (bson.RawValue, error) {
 	id, err := valueFromJSON(e.ID)
 	if err != nil {
-		return bson.RawValue{}, fmt.Errorf("отчёт сверки: _id ключа %s: %w", e.NS, err)
+		return bson.RawValue{}, fmt.Errorf("verification report: _id of key %s: %w", e.NS, err)
 	}
 	return id, nil
 }

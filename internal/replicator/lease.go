@@ -15,66 +15,69 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// Аренда базы цели: в документе чекпойнта владелец (owner) и срок (lease_until,
-// по часам сервера цели). Второй процесс на ту же базу цели не стартует,
-// пока аренда жива; упавший процесс теряет её через leaseTTL.
+// Lease of the target database: the checkpoint document holds the owner (owner) and the expiry time
+// (lease_until, by the clock of the target server). A second process for the same target database
+// does not start while the lease is alive; a crashed process loses it after leaseTTL.
 const (
 	defaultLeaseTTL   = 60 * time.Second
 	defaultLeaseRenew = 10 * time.Second
 )
 
-// ErrLeaseHeld — базу цели реплицирует другой процесс: его аренда ещё не истекла.
-var ErrLeaseHeld = errors.New("аренда базы цели занята")
+// ErrLeaseHeld means that another process replicates the target database: its lease has not expired yet.
+var ErrLeaseHeld = errors.New("target database lease is held")
 
-// ErrLeaseLost — аренду забрал другой процесс: продолжать запись — писать вдвоём.
-var ErrLeaseLost = errors.New("аренда базы цели потеряна")
+// ErrLeaseLost means that another process took the lease, or the checkpoint document was deleted:
+// to continue writing could mean two processes writing at once.
+var ErrLeaseLost = errors.New("target database lease is lost")
 
-// errLeaseExpiring — продление не удаётся дольше 2/3 TTL: запись прекращается до того,
-// как аренду сможет забрать другой процесс. Временная: повтор Run снова её захватит.
-var errLeaseExpiring = errors.New("аренда не продлевается и скоро истечёт")
+// errLeaseExpiring means that renewal has been failing for longer than 2/3 of the TTL: writing
+// stops before another process can take the lease. Temporary: a repeated Run will acquire it again.
+var errLeaseExpiring = errors.New("lease is not being renewed and expires soon")
 
-// newOwner — владелец аренды на экземпляр Replicator: hostname:pid:<8 hex>.
-// Случайная часть различает контейнеры с одинаковыми hostname и PID 1.
+// newOwner is the lease owner, one per Replicator instance: hostname:pid:<8 hex>.
+// The random part tells apart containers with the same hostname and PID 1.
 func newOwner() string {
 	host, err := os.Hostname()
 	if err != nil || host == "" {
 		host = "unknown"
 	}
 	var b [4]byte
-	_, _ = rand.Read(b[:]) // crypto/rand.Read не возвращает ошибку
+	_, _ = rand.Read(b[:]) // crypto/rand.Read does not return an error
 	return fmt.Sprintf("%s:%d:%s", host, os.Getpid(), hex.EncodeToString(b[:]))
 }
 
 func leaseHeldErr(dst, owner string, until time.Time) error {
-	return fmt.Errorf("%w: базу %s уже реплицирует %s, аренда до %s",
+	return fmt.Errorf("%w: database %s is already replicated by %s, lease until %s",
 		ErrLeaseHeld, dst, owner, until.UTC().Format(time.RFC3339))
 }
 
-// leaseExpiring сообщает, что с последнего успешного продления прошло больше 2/3 TTL.
+// leaseExpiring reports whether more than 2/3 of the TTL has passed since the last successful renewal.
 func leaseExpiring(lastOK, now time.Time, ttl time.Duration) bool {
 	return leaseElapsed(lastOK, now) > ttl*2/3
 }
 
-// leaseElapsed — время с последнего успешного продления: большее из монотонного
-// и настенного. Монотонные часы Linux стоят во время сна хоста и паузы ВМ, а аренда
-// на цели в это время истекает; настенные отстают при переводе часов назад.
-// Перевод вперёд даёт лишнюю самоостановку — временную ошибку, не запись вдвоём.
+// leaseElapsed is the time since the last successful renewal: the larger of the monotonic and the
+// wall-clock time. The Linux monotonic clock stands still while the host sleeps or the VM is
+// paused, but the lease on the target keeps expiring during that time; the wall clock falls behind
+// when the clock is set back. Setting it forward causes an unnecessary self-stop, which is a
+// temporary error, not two processes writing at once.
 func leaseElapsed(lastOK, now time.Time) time.Duration {
 	return max(now.Sub(lastOK), now.Round(0).Sub(lastOK.Round(0)))
 }
 
-// leaseUntil — выражение срока аренды: серверное время + TTL. Часы процессов на разных
-// хостах могут расходиться, поэтому срок и его проверка — только по $$NOW.
+// leaseUntil is the expression for the lease expiry time: server time + TTL. The clocks of
+// processes on different hosts may differ, so the expiry time and its check use only $$NOW.
 func (r *Replicator) leaseUntil() bson.M {
 	return bson.M{"$add": bson.A{"$$NOW", r.leaseTTL.Milliseconds()}}
 }
 
-// acquireLease захватывает аренду базы цели: свободную (без владельца), свою или истёкшую.
-// $expr в фильтре upsert сервер не принимает, поэтому в два шага: обновление
-// существующего документа, затем upsert для отсутствующего. При живой чужой аренде
-// upsert вставляет документ с тем же _id и получает E11000.
-// ours — до захвата владельцем в документе был этот процесс: с его прошлого захвата
-// базой никто другой не владел (освобождённая, чужая истёкшая и новая аренда — false).
+// acquireLease acquires the lease of the target database: a free one (without an owner), our own or
+// an expired one. The server does not accept $expr in the filter of an upsert, so this takes two
+// steps: an update of the existing document, then an upsert for a missing one. If another process
+// holds a live lease, the upsert inserts a document with the same _id and gets E11000.
+// ours means that before the acquisition the owner in the document was this process: nobody else
+// has owned the database since its previous acquisition (for a released lease, an expired lease of
+// another process and a new lease it is false).
 func (r *Replicator) acquireLease(ctx context.Context) (ours bool, _ error) {
 	update := mongo.Pipeline{{{Key: "$set", Value: bson.M{"owner": r.owner, "lease_until": r.leaseUntil()}}}}
 	existing := bson.M{"_id": ckptID, "$or": bson.A{
@@ -87,21 +90,22 @@ func (r *Replicator) acquireLease(ctx context.Context) (ours bool, _ error) {
 		var prev struct {
 			Owner string `bson:"owner"`
 		}
-		// findAndModify возвращает документ до изменения: прежний владелец — в том же запросе
+		// findAndModify returns the document before the change: the previous owner comes in the
+		// same request
 		err := r.ckpt().FindOneAndUpdate(ctx, existing, update,
 			options.FindOneAndUpdate().SetProjection(bson.M{"owner": 1})).Decode(&prev)
 		if err == nil {
 			return prev.Owner == r.owner, nil
 		}
 		if !errors.Is(err, mongo.ErrNoDocuments) {
-			return false, fmt.Errorf("захват аренды: %w", err)
+			return false, fmt.Errorf("acquire lease: %w", err)
 		}
 		_, err = r.ckpt().UpdateOne(ctx, free, update, options.UpdateOne().SetUpsert(true))
 		if err == nil {
 			return false, nil
 		}
 		if !mongo.IsDuplicateKeyError(err) {
-			return false, fmt.Errorf("захват аренды: %w", err)
+			return false, fmt.Errorf("acquire lease: %w", err)
 		}
 		var cur struct {
 			Owner      string    `bson:"owner"`
@@ -110,39 +114,40 @@ func (r *Replicator) acquireLease(ctx context.Context) (ours bool, _ error) {
 		findErr := r.ckpt().FindOne(ctx, bson.M{"_id": ckptID}).Decode(&cur)
 		switch {
 		case findErr != nil && !errors.Is(findErr, mongo.ErrNoDocuments):
-			return false, fmt.Errorf("захват аренды: чтение владельца: %w", findErr)
+			return false, fmt.Errorf("acquire lease: read owner: %w", findErr)
 		case cur.Owner != "":
 			return false, leaseHeldErr(r.cfg.DstDB, cur.Owner, cur.LeaseUntil)
 		case retried:
-			return false, fmt.Errorf("захват аренды: %w", err)
+			return false, fmt.Errorf("acquire lease: %w", err)
 		}
-		// владелец освободил аренду между запросами — ещё одна попытка
+		// the owner released the lease between the requests: one more attempt
 	}
 }
 
-// checkLease возвращает errLeaseExpiring, если аренда не захвачена или с последнего
-// успешного продления прошло больше 2/3 TTL. Вызывается и перед каждой записью на цель
-// (BulkWrite коллекции, DDL): процесс, простоявший дольше срока аренды (SIGSTOP,
-// миграция ВМ), не должен успеть записать поверх забравшего аренду, пока горутина
-// продления ещё не заметила потерю. Проверка клиентская: остановка между ней и отправкой
-// операции — остаточный риск (README), закрыть его может только проверка на сервере.
+// checkLease returns errLeaseExpiring if the lease is not acquired or more than 2/3 of the TTL has
+// passed since the last successful renewal. It is also called before every write to the target
+// (BulkWrite of a collection, DDL): a process that stood still for longer than the lease term
+// (SIGSTOP, VM migration) must not manage, while the renewal goroutine has not noticed the loss
+// yet, to write over the process that took the lease. The check is on the client side: a stop
+// between the check and sending the operation is a residual risk (README), only a check on the
+// server can close it.
 func (r *Replicator) checkLease() error {
 	p := r.leaseOK.Load()
 	if p == nil {
-		return fmt.Errorf("%w: аренда не захвачена", errLeaseExpiring)
+		return fmt.Errorf("%w: lease is not acquired", errLeaseExpiring)
 	}
 	lastOK, now := *p, time.Now()
 	if leaseExpiring(lastOK, now, r.leaseTTL) {
-		return fmt.Errorf("%w: последнее продление %s назад", errLeaseExpiring,
+		return fmt.Errorf("%w: last renewed %s ago", errLeaseExpiring,
 			leaseElapsed(lastOK, now).Round(time.Second))
 	}
 	return nil
 }
 
-// renewLease продлевает аренду раз в leaseRenew, пока ctx жив. Работает в своей
-// горутине: продление не ждёт долгих операций Run (createIndexes на большой коллекции).
-// Аренду забрали — отменяет Run с ErrLeaseLost; продление не удаётся дольше
-// 2/3 TTL — с errLeaseExpiring. Успешные продления отмечаются в leaseOK.
+// renewLease renews the lease every leaseRenew while ctx is alive. It runs in its own goroutine:
+// renewal does not wait for long operations of Run (createIndexes on a large collection). If the
+// lease was taken, it cancels Run with ErrLeaseLost; if renewal has been failing for longer than
+// 2/3 of the TTL, with errLeaseExpiring. Successful renewals are recorded in leaseOK.
 func (r *Replicator) renewLease(ctx context.Context, cancel context.CancelCauseFunc) {
 	t := time.NewTicker(r.leaseRenew)
 	defer t.Stop()
@@ -163,7 +168,7 @@ func (r *Replicator) renewLease(ctx context.Context, cancel context.CancelCauseF
 			cancel(err)
 			return
 		default:
-			log.Warn().Err(err).Msg("продление аренды не удалось, повтор")
+			log.Warn().Err(err).Msg("lease renewal failed, retrying")
 			if expErr := r.checkLease(); expErr != nil {
 				cancel(expErr)
 				return
@@ -172,8 +177,8 @@ func (r *Replicator) renewLease(ctx context.Context, cancel context.CancelCauseF
 	}
 }
 
-// renewOnce — одно продление. Запрос ограничен интервалом продления, чтобы зависшая
-// сеть не отложила проверку срока.
+// renewOnce is a single renewal. The request is limited by the renewal interval, so that a hung
+// network does not delay the expiry check.
 func (r *Replicator) renewOnce(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, r.leaseRenew)
 	defer cancel()
@@ -190,16 +195,16 @@ func (r *Replicator) renewOnce(ctx context.Context) error {
 }
 
 func (r *Replicator) leaseLostErr() error {
-	return fmt.Errorf("%w: базу %s реплицирует другой процесс (мы — %s)", ErrLeaseLost, r.cfg.DstDB, r.owner)
+	return fmt.Errorf("%w: this process no longer holds the lease of database %s (we are %s)", ErrLeaseLost, r.cfg.DstDB, r.owner)
 }
 
-// Release снимает аренду и останавливает писателя файла состояния. Документ без позиции
-// (старт не удался: нет --start-ts, неверный --dst-db) удаляется, чтобы не оставлять
-// его на цели. Последняя запись файла — только если продление подтвердило аренду, и до
-// её снятия: иначе базу реплицирует другой процесс, возможно, с этой же машины и в этот
-// же файл, а снятая раньше записи аренда пустила бы преемника прочитать файл без
-// последних счётчиков. Вызывать после возврата Run; повторный вызов и вызов без
-// захвата безвредны.
+// Release releases the lease and stops the writer of the state file. A document without a position
+// (the start failed: no --start-ts, wrong --dst-db) is deleted, so as not to leave it on the
+// target. The last write of the file happens only if a renewal has confirmed the lease, and before
+// the lease is released: otherwise the database is replicated by another process, possibly from the
+// same machine and into the same file, and a lease released before the write would let the
+// successor read the file without the last counters. Call it after Run returns; a repeated call and
+// a call without an acquired lease are harmless.
 func (r *Replicator) Release(ctx context.Context) error {
 	if r.stopState() && r.renewOnce(ctx) == nil {
 		r.writeStateFile()
@@ -207,7 +212,7 @@ func (r *Replicator) Release(ctx context.Context) error {
 	res, err := r.ckpt().DeleteOne(ctx,
 		bson.M{"_id": ckptID, "owner": r.owner, "token": bson.M{"$exists": false}})
 	if err != nil {
-		return fmt.Errorf("снятие аренды: %w", err)
+		return fmt.Errorf("release lease: %w", err)
 	}
 	if res.DeletedCount > 0 {
 		return nil
@@ -215,7 +220,7 @@ func (r *Replicator) Release(ctx context.Context) error {
 	if _, err := r.ckpt().UpdateOne(ctx,
 		bson.M{"_id": ckptID, "owner": r.owner},
 		bson.M{"$unset": bson.M{"owner": "", "lease_until": ""}}); err != nil {
-		return fmt.Errorf("снятие аренды: %w", err)
+		return fmt.Errorf("release lease: %w", err)
 	}
 	return nil
 }

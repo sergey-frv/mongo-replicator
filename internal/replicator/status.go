@@ -11,55 +11,55 @@ import (
 	"github.com/sergey-frv/mongo-replicator/internal/traffic"
 )
 
-// Состояния репликатора для Status.State.
+// Replicator states for Status.State.
 const (
-	StateStarting = "запуск"     // New: Run ещё не открыл поток
-	StateRunning  = "работает"   // поток открыт
-	StateRetry    = "повтор"     // Run вернул временную ошибку, main ждёт повтора (SetRetry)
-	StateStopped  = "остановлен" // Run вернулся: отмена или перманентная ошибка
+	StateStarting = "starting" // New: Run has not opened the stream yet
+	StateRunning  = "running"  // the stream is open
+	StateRetry    = "retry"    // Run returned a temporary error, main waits for a retry (SetRetry)
+	StateStopped  = "stopped"  // Run returned: cancellation or a permanent error
 )
 
-// maxBatchColls — сколько коллекций пачки перечисляет BatchInfo, остальные — числом.
+// maxBatchColls is how many collections of a batch BatchInfo lists, the rest are given as a number.
 const maxBatchColls = 3
 
-// OpCounts — операции пачки по видам событий.
+// OpCounts holds the operations of a batch by event kind.
 type OpCounts struct{ Ins, Upd, Rep, Del int }
 
-// BatchInfo — последняя записанная на цели пачка.
+// BatchInfo is the last batch written on the target.
 type BatchInfo struct {
 	At    time.Time
 	Ops   OpCounts
-	Colls []string // первые maxBatchColls коллекций в порядке появления
-	More  int      // сколько коллекций не попало в Colls
+	Colls []string // the first maxBatchColls collections in order of appearance
+	More  int      // how many collections did not fit into Colls
 }
 
-// DDLInfo — последнее обработанное изменение схемы.
+// DDLInfo is the last processed schema change.
 type DDLInfo struct {
 	At      time.Time
 	Op      string
-	NS      string // namespace источника
-	Details string // цель rename, имена индексов, «пропущено»
+	NS      string // source namespace
+	Details string // rename target, index names, "skipped"
 }
 
-// Status — снимок состояния для панели. LastBatch, LastDDL и Machine при обновлении
-// заменяются новыми значениями и не изменяются: копию можно читать без блокировки.
+// Status is a snapshot of the state for the panel. On an update LastBatch, LastDDL and Machine are
+// replaced with new values and are not modified: a copy can be read without a lock.
 type Status struct {
 	DB, DstDB string
 	Started   time.Time
 	Applied   int64
-	Rate      float64       // операций/с за последний интервал прогресса
-	AppliedAt time.Time     // время источника, до которого всё применено; нулевое — неизвестно
-	Lag       time.Duration // -1 — неизвестен
+	Rate      float64       // operations/s over the last progress interval
+	AppliedAt time.Time     // source time up to which everything is applied; zero: unknown
+	Lag       time.Duration // -1: unknown
 	LastBatch *BatchInfo
 	LastDDL   *DDLInfo
-	Traffic   traffic.Info       // байты процесса
-	Machine   *statefile.Machine // последняя сводка по файлам состояния машины; nil — ещё не было
+	Traffic   traffic.Info       // bytes of the process
+	Machine   *statefile.Machine // last summary of the state files of the machine; nil: none yet
 	State     string
-	Retry     int    // номер повтора подряд; 0 — после открытия потока
-	LastErr   string // ошибка, из-за которой Run вернулся
+	Retry     int    // number of the retry in a row; 0: after the stream is opened
+	LastErr   string // the error that made Run return
 }
 
-// Status — текущий снимок; безопасен для вызова из другой горутины.
+// Status is the current snapshot; safe to call from another goroutine.
 func (r *Replicator) Status() Status {
 	r.mu.Lock()
 	s := r.st
@@ -69,8 +69,8 @@ func (r *Replicator) Status() Status {
 	return s
 }
 
-// SetRetry отмечает, что Run вернул временную ошибку и будет повторён: вызывается
-// из цикла повторов перед паузой. Счётчик повторов сбрасывает Run, открыв поток.
+// SetRetry records that Run returned a temporary error and will be repeated: it is called from the
+// retry loop before the pause. The retry counter is reset by Run when it opens the stream.
 func (r *Replicator) SetRetry(err error) {
 	r.update(func(s *Status) {
 		s.State = StateRetry
@@ -85,14 +85,14 @@ func (r *Replicator) update(f func(s *Status)) {
 	r.mu.Unlock()
 }
 
-// streamOpened — поток открыт: репликатор снова работает.
+// streamOpened means that the stream is open: the replicator is running again.
 func (r *Replicator) streamOpened() {
 	r.update(func(s *Status) {
 		s.State, s.Retry, s.LastErr = StateRunning, 0, ""
 	})
 }
 
-// stopped — Run вернулся. Отмена вызывающим ошибкой не считается.
+// stopped means that Run returned. Cancellation by the caller is not counted as an error.
 func (r *Replicator) stopped(ctx context.Context, err error) {
 	r.update(func(s *Status) {
 		s.State = StateStopped
@@ -109,7 +109,7 @@ func errText(err error) string {
 	return err.Error()
 }
 
-// batchInfo описывает пачку; nil — пустая.
+// batchInfo describes a batch; nil means an empty one.
 func batchInfo(b *batch, at time.Time) *BatchInfo {
 	if b.n == 0 {
 		return nil
@@ -125,13 +125,13 @@ func batchInfo(b *batch, at time.Time) *BatchInfo {
 	return bi
 }
 
-// noteDDL запоминает обработанное событие схемы.
+// noteDDL remembers a processed schema event.
 func (r *Replicator) noteDDL(ev *event, details string) {
 	d := &DDLInfo{At: time.Now(), Op: ev.OperationType, NS: ev.NS.String(), Details: details}
 	r.update(func(s *Status) { s.LastDDL = d })
 }
 
-// ddlDetails — подробности DDL для панели: цель rename или имена индексов.
+// ddlDetails gives the DDL details for the panel: the rename target or the index names.
 func ddlDetails(ev *event) string {
 	switch ev.OperationType {
 	case "rename":
@@ -144,7 +144,8 @@ func ddlDetails(ev *event) string {
 	return ""
 }
 
-// descIndexNames — имена индексов из operationDescription через запятую; ошибки разбора — пусто.
+// descIndexNames gives the index names from operationDescription, separated by commas; empty on
+// parse errors.
 func descIndexNames(desc bson.Raw) string {
 	arr, ok := desc.Lookup("indexes").ArrayOK()
 	if !ok {

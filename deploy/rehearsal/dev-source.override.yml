@@ -1,8 +1,8 @@
-# Ручная проверка runbook на машине разработки: публикует mongo-src корневого
-# compose на хост, источником репетиции служит он.
+# Manual check of the runbook on a development machine: publishes mongo-src of the root
+# compose file to the host, where it serves as the rehearsal source.
 #   docker compose -f docker-compose.yml -f deploy/rehearsal/dev-source.override.yml up -d --wait mongo-src
 #   mongosh "mongodb://127.0.0.1:27018/?directConnection=true"
-# directConnection=true обязателен: член replica set — mongo-src:27017, с хоста это имя не разрешается.
+# directConnection=true is required: the replica set member is mongo-src:27017, and the host cannot resolve this name.
 services:
   mongo-src:
     ports:

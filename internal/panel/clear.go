@@ -2,13 +2,13 @@ package panel
 
 import "io"
 
-// clearSeq — курсор в начало экрана и стирание экрана.
+// clearSeq moves the cursor to the start of the screen and erases the screen.
 const clearSeq = "\x1b[H\x1b[2J"
 
-// ClearScreen очищает экран терминала w перед стартом панели: панель и строки
-// запуска начинаются с чистого окна. Не tea.ClearScreen: без полноэкранного режима
-// он перерисовывает только область самой панели, а то, что выше неё, остаётся.
-// Ошибка записи не важна: в худшем случае панель стартует под прежними строками.
+// ClearScreen clears the screen of the terminal w before the panel starts: the panel and the
+// startup lines begin with a clean window. Not tea.ClearScreen: without the full-screen mode it
+// redraws only the area of the panel itself, and what is above the panel stays. A write error does
+// not matter: in the worst case the panel starts below the previous lines.
 func ClearScreen(w io.Writer) {
 	_, _ = io.WriteString(w, clearSeq)
 }

@@ -19,16 +19,16 @@ import (
 	"github.com/sergey-frv/mongo-replicator/internal/replicator"
 )
 
-// runTimeout — ожидание возврата Run: проверка ключа — опрос чекпойнта раз в
-// секунду и ожидание потока.
+// runTimeout is how long to wait for Run to return: checking a key takes a poll of the checkpoint
+// once a second and a wait for the stream.
 const runTimeout = 60 * time.Second
 
-// itConfig — сверка одноимённой пары баз db с начала since.
+// itConfig is a verification of the pair of databases with the same name db, starting from since.
 func itConfig(db string, since bson.Timestamp) Config {
 	return Config{DB: db, DstDB: db, Since: since.T, Rate: 200, Sample: 1, SrcURI: srcURI, DstURI: dstURI}
 }
 
-// verifyRun — Run в горутине; cleanup отменяет его и ждёт возврата.
+// verifyRun is Run in a goroutine; cleanup cancels it and waits for it to return.
 type verifyRun struct {
 	t      *testing.T
 	v      *Verifier
@@ -43,8 +43,8 @@ func startVerify(t *testing.T, cfg Config) *verifyRun {
 	return startVerifier(t, New(srcClient, dstClient, cfg))
 }
 
-// startVerifier — startVerify готовой сверки: её поля меняются до запуска,
-// иначе гонка с Run.
+// startVerifier is startVerify for an already created verification: its fields are changed before
+// the start, otherwise there is a race with Run.
 func startVerifier(t *testing.T, v *Verifier) *verifyRun {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -58,32 +58,32 @@ func startVerifier(t *testing.T, v *Verifier) *verifyRun {
 		select {
 		case <-vr.done:
 		case <-time.After(runTimeout):
-			assert.Fail(t, "Run не вернулся после отмены")
+			assert.Fail(t, "Run did not return after cancellation")
 		}
 	})
 	return vr
 }
 
-// wait ждёт возврата Run.
+// wait waits until Run returns.
 func (vr *verifyRun) wait() (Report, error) {
 	vr.t.Helper()
 	select {
 	case <-vr.done:
 	case <-time.After(runTimeout):
-		require.FailNow(vr.t, "Run не вернулся")
+		require.FailNow(vr.t, "Run did not return")
 	}
 	return vr.rep, vr.err
 }
 
-// stop отменяет Run и ждёт возврата.
+// stop cancels Run and waits until it returns.
 func (vr *verifyRun) stop() (Report, error) {
 	vr.t.Helper()
 	vr.cancel()
 	return vr.wait()
 }
 
-// until ждёт снимка цикла, для которого cond верно. Возврат Run прекращает
-// ожидание и валит тест.
+// until waits for a snapshot of the loop for which cond is true. A return of Run ends the wait and
+// fails the test.
 func (vr *verifyRun) until(cond func(status) bool, msg string) {
 	vr.t.Helper()
 	v, done := vr.v, vr.done
@@ -91,18 +91,18 @@ func (vr *verifyRun) until(cond func(status) bool, msg string) {
 	require.Eventually(vr.t, func() bool {
 		select {
 		case <-done:
-			exited = true // прекратить ожидание: Run уже не изменит снимок
+			exited = true // end the wait: Run will not change the snapshot anymore
 			return true
 		default:
 		}
 		return cond(v.status())
 	}, runTimeout, 50*time.Millisecond, msg)
-	require.False(vr.t, exited, "Run вернулся раньше (%s): %v", msg, vr.err)
+	require.False(vr.t, exited, "Run returned too early (%s): %v", msg, vr.err)
 }
 
-// pulse каждые 100 мс пишет no-op в oplog источника и вызывает fn с его временем
-// (nil — не вызывает), до конца теста: поток сверки продвигается, не дожидаясь
-// no-op сервера раз в 10 с.
+// pulse writes a no-op to the source oplog every 100 ms and calls fn with its time (nil means no
+// call), until the end of the test: the verification stream advances without waiting for the no-op
+// that the server writes once in 10 s.
 func pulse(t *testing.T, fn func(context.Context, bson.Timestamp) error) {
 	t.Helper()
 	name := t.Name()
@@ -118,7 +118,7 @@ func pulse(t *testing.T, fn func(context.Context, bson.Timestamp) error) {
 			case <-tick.C:
 			}
 			ts, err := appendSrcNote(name)
-			if !assert.NoError(t, err, "no-op в oplog источника") {
+			if !assert.NoError(t, err, "no-op in the source oplog") {
 				return
 			}
 			if fn != nil {
@@ -137,37 +137,37 @@ func pulse(t *testing.T, fn func(context.Context, bson.Timestamp) error) {
 	})
 }
 
-// tickSrc — время источника двигается каждые 100 мс.
+// tickSrc: the source time advances every 100 ms.
 func tickSrc(t *testing.T) {
 	t.Helper()
 	pulse(t, nil)
 }
 
-// followCkpt — чекпойнт db двигается за временем источника каждые 100 мс:
-// «репликатор» без отставания, данные цели тест готовит сам.
+// followCkpt: the checkpoint of db follows the source time every 100 ms: a "replicator" without a
+// lag, the test prepares the target data itself.
 func followCkpt(t *testing.T, db string) {
 	t.Helper()
 	pulse(t, func(ctx context.Context, ts bson.Timestamp) error { return setCkpt(ctx, db, ts) })
 }
 
-// doc — документ коллекции items.
+// doc is a document of the collection items.
 func doc(id any, v string) bson.D { return bson.D{{Key: "_id", Value: id}, {Key: "v", Value: v}} }
 
-// insert вставляет документы в db.items.
+// insert inserts documents into db.items.
 func insert(ctx context.Context, t *testing.T, c *mongo.Client, db string, docs ...any) {
 	t.Helper()
 	_, err := c.Database(db).Collection("items").InsertMany(ctx, docs)
 	require.NoError(t, err)
 }
 
-// setV меняет поле v документа id в db.items.
+// setV changes the field v of the document id in db.items.
 func setV(ctx context.Context, t *testing.T, c *mongo.Client, db string, id any, v string) {
 	t.Helper()
 	_, err := c.Database(db).Collection("items").UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$set": bson.M{"v": v}})
 	require.NoError(t, err)
 }
 
-// srcAt выполняет запись в db.items источника и возвращает её время.
+// srcAt performs a write to db.items of the source and returns its time.
 func srcAt(ctx context.Context, t *testing.T, db string, write func(context.Context, *mongo.Collection) error) bson.Timestamp {
 	t.Helper()
 	sess, err := srcClient.StartSession()
@@ -177,8 +177,8 @@ func srcAt(ctx context.Context, t *testing.T, db string, write func(context.Cont
 	return *sess.OperationTime()
 }
 
-// Документы, изменённые после --since, скопированы на цель — совпадают;
-// --until-caught-up завершает сверку.
+// Documents changed after --since and copied to the target match; --until-caught-up finishes the
+// verification.
 func TestIntegrationVerifyMatch(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -195,11 +195,11 @@ func TestIntegrationVerifyMatch(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, counts{Checked: 3, Matched: 3}, rep.counts)
-	assert.True(t, rep.Clean(), "без дефектов")
+	assert.True(t, rep.Clean(), "no defects")
 }
 
-// Испорченный и отсутствующий на цели документы — дефекты; в отчёте — оба
-// документа и различающиеся поля.
+// A document corrupted on the target and one missing there are defects; the report has both
+// documents and the differing fields.
 func TestIntegrationVerifyCorrupt(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -221,12 +221,12 @@ func TestIntegrationVerifyCorrupt(t *testing.T) {
 	src1, dst1 := `{"_id":{"$numberInt":"1"},"v":"a"}`, `{"_id":{"$numberInt":"1"},"v":"b"}`
 	src2 := `{"_id":{"$numberInt":"2"},"v":"a"}`
 	assert.Equal(t, report{
-		{NS: db + ".items", ID: json.RawMessage(`{"$numberInt":"1"}`), Reason: "различается: v", Src: &src1, Dst: &dst1},
-		{NS: db + ".items", ID: json.RawMessage(`{"$numberInt":"2"}`), Reason: "нет на цели", Src: &src2},
+		{NS: db + ".items", ID: json.RawMessage(`{"$numberInt":"1"}`), Reason: "differs: v", Src: &src1, Dst: &dst1},
+		{NS: db + ".items", ID: json.RawMessage(`{"$numberInt":"2"}`), Reason: "missing on the target", Src: &src2},
 	}, got)
 }
 
-// Документ вставлен и удалён на источнике, а на цели остался — лишний.
+// A document was inserted and deleted on the source but remained on the target: it is extra.
 func TestIntegrationVerifyExtraOnTarget(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -248,11 +248,11 @@ func TestIntegrationVerifyExtraOnTarget(t *testing.T) {
 	got, err := readReport(rep.DefectsFile)
 	require.NoError(t, err)
 	dst := `{"_id":{"$numberInt":"1"},"v":"a"}`
-	assert.Equal(t, report{{NS: db + ".items", ID: json.RawMessage(`{"$numberInt":"1"}`), Reason: "лишний на цели", Dst: &dst}}, got)
+	assert.Equal(t, report{{NS: db + ".items", ID: json.RawMessage(`{"$numberInt":"1"}`), Reason: "extra on the target", Dst: &dst}}, got)
 }
 
-// Документ был на обеих сторонах до --since, удалён на источнике после, а на
-// цели удаление не применено.
+// A document was on both sides before --since and was deleted on the source after it, but the
+// deletion was not applied on the target.
 func TestIntegrationVerifyDeleteMissed(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -269,11 +269,11 @@ func TestIntegrationVerifyDeleteMissed(t *testing.T) {
 	rep, err := startVerify(t, cfg).wait()
 
 	require.NoError(t, err)
-	assert.Equal(t, counts{Checked: 1, Defects: 1}, rep.counts, "проверен только удалённый после --since")
+	assert.Equal(t, counts{Checked: 1, Defects: 1}, rep.counts, "only the document deleted after --since is checked")
 }
 
-// Ключ с временем, равным позиции чекпойнта, не проверяется: события с этим
-// временем могут быть применены не все. Позиция строго больше — проверяется.
+// A key with a time equal to the checkpoint position is not checked: events with this time may be
+// applied only in part. With a position strictly greater, it is checked.
 func TestIntegrationVerifyWaitsCheckpoint(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -287,22 +287,22 @@ func TestIntegrationVerifyWaitsCheckpoint(t *testing.T) {
 	writeCkpt(t, db, t0)
 	tickSrc(t)
 	vr := startVerify(t, itConfig(db, since))
-	vr.until(func(s status) bool { return s.queue == 1 }, "ключ в очереди")
+	vr.until(func(s status) bool { return s.queue == 1 }, "the key is in the queue")
 
 	v := vr.v
 	assert.Never(t, func() bool { return v.status().inflight > 0 }, 2*time.Second, 50*time.Millisecond,
-		"ключ выдан на проверку при позиции чекпойнта, равной его времени")
+		"the key was taken for a check at a checkpoint position equal to its time")
 	assert.Equal(t, status{queue: 1}, v.status())
 
 	followCkpt(t, db)
-	vr.until(func(s status) bool { return s.Matched == 1 }, "ключ проверен после сдвига чекпойнта")
+	vr.until(func(s status) bool { return s.Matched == 1 }, "the key is checked after the checkpoint moved")
 	rep, err := vr.stop()
 	require.NoError(t, err)
 	assert.Equal(t, counts{Checked: 1, Matched: 1}, rep.counts)
 }
 
-// --sample 0.5: из _id 1..10 в выборку попадают 4 и 8 (sha256 _id), остальные
-// события отброшены.
+// --sample 0.5: of the _id values 1..10, 4 and 8 get into the sample (sha256 of _id), the other
+// events are discarded.
 func TestIntegrationVerifySample(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -325,8 +325,8 @@ func TestIntegrationVerifySample(t *testing.T) {
 	assert.Equal(t, counts{Checked: 2, Matched: 2, SampledOut: 8}, rep.counts)
 }
 
-// --ids перепроверяет ключи из файла отчёта без файла позиции и --since; его
-// отчёты не затирают отчёты основной сверки.
+// --ids rechecks the keys from a report file without a position file and --since; its reports do
+// not overwrite the reports of the main verification.
 func TestIntegrationVerifyIDs(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -335,12 +335,12 @@ func TestIntegrationVerifyIDs(t *testing.T) {
 	insert(ctx, t, dstClient, db, doc(1, "a"), doc(2, "b"), doc(3, "b"))
 	ids := filepath.Join(t.TempDir(), "defects.json")
 	var r report
-	require.NoError(t, r.add(db+".items", rawID(t, 1), "различается: v", nil, nil))
-	require.NoError(t, r.add(db+".items", rawID(t, 2), "различается: v", nil, nil))
+	require.NoError(t, r.add(db+".items", rawID(t, 1), "differs: v", nil, nil))
+	require.NoError(t, r.add(db+".items", rawID(t, 2), "differs: v", nil, nil))
 	require.NoError(t, writeReport(ids, r))
 	followCkpt(t, db)
-	// живые записи во время перепроверки: события ключа не из файла в очередь
-	// не встают (иначе _id 3 — ещё один дефект)
+	// live writes during the recheck: the events of a key that is not in the file do not enter the
+	// queue (otherwise _id 3 would be one more defect)
 	pulse(t, func(ctx context.Context, ts bson.Timestamp) error {
 		_, err := srcClient.Database(db).Collection("items").
 			UpdateOne(ctx, bson.M{"_id": 3}, bson.M{"$set": bson.M{"n": ts.T}})
@@ -358,12 +358,12 @@ func TestIntegrationVerifyIDs(t *testing.T) {
 	require.NoError(t, err)
 	assert.Regexp(t, `\.ids\.defects\.json$`, rep.DefectsFile)
 	assert.FileExists(t, rep.DefectsFile)
-	assert.NoFileExists(t, files.defects, "отчёт основной сверки")
-	assert.NoFileExists(t, files.position, "файл позиции")
+	assert.NoFileExists(t, files.defects, "report of the main verification")
+	assert.NoFileExists(t, files.position, "the position file")
 }
 
-// --ids, остановленная до проверки ключа (чекпойнт стоит): ошибка, а не итог, и
-// ключ — в отчёте «не проверено», иначе он пропал бы: файла позиции у --ids нет.
+// --ids stopped before the key was checked (the checkpoint stands still): an error, not a result, and the key
+// is in the unverified report, otherwise it would be lost: --ids has no position file.
 func TestIntegrationVerifyIDsStopped(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -372,14 +372,14 @@ func TestIntegrationVerifyIDsStopped(t *testing.T) {
 	insert(ctx, t, dstClient, db, doc(1, "a"))
 	ids := filepath.Join(t.TempDir(), "defects.json")
 	var r report
-	require.NoError(t, r.add(db+".items", rawID(t, 1), "различается: v", nil, nil))
+	require.NoError(t, r.add(db+".items", rawID(t, 1), "differs: v", nil, nil))
 	require.NoError(t, writeReport(ids, r))
 	writeCkpt(t, db, srcNow(t))
 	cfg := itConfig(db, bson.Timestamp{})
 	cfg.IDs = ids
 	cfg.StateDir = t.TempDir()
 	vr := startVerify(t, cfg)
-	vr.until(func(s status) bool { return s.ckptWaiting == 1 }, "S1 прочитан, проверка ждёт чекпойнт")
+	vr.until(func(s status) bool { return s.ckptWaiting == 1 }, "S1 is read, the check waits for the checkpoint")
 
 	rep, err := vr.stop()
 
@@ -391,8 +391,8 @@ func TestIntegrationVerifyIDsStopped(t *testing.T) {
 	assert.Equal(t, reportEntry{NS: db + ".items", ID: json.RawMessage(`{"$numberInt":"1"}`), Reason: "stopped"}, got[0])
 }
 
-// Мягкий предел очереди: при полной очереди поток всё равно читается, пока
-// проверка ждёт его время, иначе ключ на проверке ждал бы поток вечно.
+// The soft limit of the queue: when the queue is full, the stream is still read as long as a check
+// waits for its time, otherwise the key being checked would wait for the stream forever.
 func TestIntegrationVerifyQueueFull(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -412,8 +412,8 @@ func TestIntegrationVerifyQueueFull(t *testing.T) {
 	assert.Equal(t, counts{Checked: 2, Matched: 2}, rep.counts)
 }
 
-// ABA: документ изменён и возвращён между S1 и S2, на цели — промежуточное
-// состояние (updateLookup репликатора) — не дефект, ключ проверяется заново.
+// ABA: a document is changed and changed back between S1 and S2, and the target has the
+// intermediate state (updateLookup of the replicator): not a defect, the key is checked again.
 func TestIntegrationVerifyABA(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -424,7 +424,7 @@ func TestIntegrationVerifyABA(t *testing.T) {
 	writeCkpt(t, db, srcNow(t))
 	tickSrc(t)
 	vr := startVerify(t, itConfig(db, since))
-	vr.until(func(s status) bool { return s.ckptWaiting == 1 }, "S1 прочитан, проверка ждёт чекпойнт")
+	vr.until(func(s status) bool { return s.ckptWaiting == 1 }, "S1 is read, the check waits for the checkpoint")
 
 	setV(ctx, t, srcClient, db, 1, "B")
 	e2 := srcAt(ctx, t, db, func(ctx context.Context, c *mongo.Collection) error {
@@ -432,20 +432,20 @@ func TestIntegrationVerifyABA(t *testing.T) {
 		return err
 	})
 	setV(ctx, t, dstClient, db, 1, "B")
-	writeCkpt(t, db, e2) // применено всё строго до второго изменения: на цели B
-	vr.until(func(s status) bool { return s.Checked == 1 }, "первый вердикт")
+	writeCkpt(t, db, e2) // everything strictly before the second change is applied: B on the target
+	vr.until(func(s status) bool { return s.Checked == 1 }, "first verdict")
 	setV(ctx, t, dstClient, db, 1, "A")
 	followCkpt(t, db)
-	vr.until(func(s status) bool { return s.Matched == 1 }, "повторная проверка")
+	vr.until(func(s status) bool { return s.Matched == 1 }, "repeated check")
 
 	rep, err := vr.stop()
 	require.NoError(t, err)
-	assert.Equal(t, counts{Checked: 2, Matched: 1}, rep.counts, "горячий вердикт и совпадение, без дефекта")
+	assert.Equal(t, counts{Checked: 2, Matched: 1}, rep.counts, "a hot verdict and a match, no defect")
 }
 
-// Транзакция: события двух документов с одним clusterTime. Позиция чекпойнта,
-// равная ему, не значит, что применены оба (токен сохраняется и посреди группы),
-// — ключи ждут позиции строго больше.
+// A transaction: events of two documents with the same clusterTime. A checkpoint position equal to
+// it does not mean that both are applied (the token is also saved in the middle of a group): the
+// keys wait for a position strictly greater.
 func TestIntegrationVerifyTransaction(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -461,22 +461,22 @@ func TestIntegrationVerifyTransaction(t *testing.T) {
 	writeCkpt(t, db, tx)
 	tickSrc(t)
 	vr := startVerify(t, itConfig(db, since))
-	vr.until(func(s status) bool { return s.queue == 2 }, "оба ключа в очереди")
+	vr.until(func(s status) bool { return s.queue == 2 }, "both keys are in the queue")
 
 	v := vr.v
 	assert.Never(t, func() bool { return v.status().inflight > 0 }, 2*time.Second, 50*time.Millisecond,
-		"ключи выданы на проверку при позиции чекпойнта, равной времени транзакции")
+		"the keys were taken for a check at a checkpoint position equal to the transaction time")
 	assert.Equal(t, status{queue: 2}, v.status())
 
 	followCkpt(t, db)
-	vr.until(func(s status) bool { return s.Matched == 2 }, "ключи проверены после сдвига чекпойнта")
+	vr.until(func(s status) bool { return s.Matched == 2 }, "the keys are checked after the checkpoint moved")
 	rep, err := vr.stop()
 	require.NoError(t, err)
 	assert.Equal(t, counts{Checked: 2, Matched: 2}, rep.counts)
 }
 
-// Чекпойнта на цели ещё нет (репликатор не запущен): сверка ждёт его, а не
-// падает, и проверяет ключи, когда он появится.
+// There is no checkpoint on the target yet (the replicator is not running): the verification waits
+// for it instead of failing, and checks the keys when it appears.
 func TestIntegrationVerifyNoCheckpoint(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -486,22 +486,22 @@ func TestIntegrationVerifyNoCheckpoint(t *testing.T) {
 	insert(ctx, t, dstClient, db, doc(1, "a"))
 	tickSrc(t)
 	vr := startVerify(t, itConfig(db, since))
-	vr.until(func(s status) bool { return s.queue == 1 }, "ключ в очереди")
+	vr.until(func(s status) bool { return s.queue == 1 }, "the key is in the queue")
 
 	v := vr.v
 	assert.Never(t, func() bool { return v.status().inflight > 0 }, 2*time.Second, 50*time.Millisecond,
-		"ключ выдан на проверку без чекпойнта")
+		"the key was taken for a check without a checkpoint")
 	assert.Equal(t, status{queue: 1}, v.status())
 
 	followCkpt(t, db)
-	vr.until(func(s status) bool { return s.Matched == 1 }, "ключ проверен после появления чекпойнта")
+	vr.until(func(s status) bool { return s.Matched == 1 }, "the key is checked after the checkpoint appeared")
 	rep, err := vr.stop()
 	require.NoError(t, err)
 	assert.Equal(t, counts{Checked: 1, Matched: 1}, rep.counts)
 }
 
-// Чекпойнт цели записан репликатором другой пары баз — сверка
-// останавливается, а не сверяет с чужой позицией.
+// The checkpoint on the target was written by a replicator of another pair of databases: the
+// verification stops instead of checking against a position that is not its own.
 func TestIntegrationVerifyOtherPair(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -517,7 +517,7 @@ func TestIntegrationVerifyOtherPair(t *testing.T) {
 	assert.ErrorIs(t, err, replicator.ErrDBMismatch)
 }
 
-// Файл позиции занят другим процессом сверки — отказ до открытия потока.
+// The position file is held by another verification process: a refusal before the stream is opened.
 func TestIntegrationVerifyLocked(t *testing.T) {
 	db := prepare(t)
 	cfg := itConfig(db, srcNow(t))
@@ -533,8 +533,8 @@ func TestIntegrationVerifyLocked(t *testing.T) {
 	assert.ErrorIs(t, err, ErrLocked)
 }
 
-// rename в окне: ключ переносится под новое имя и проверяется там —
-// испорченный на цели документ в переименованной коллекции — дефект.
+// rename in the window: the key moves to the new name and is checked there: a document corrupted on
+// the target in the renamed collection is a defect.
 func TestIntegrationVerifyRename(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -554,15 +554,15 @@ func TestIntegrationVerifyRename(t *testing.T) {
 	rep, err := startVerify(t, cfg).wait()
 
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), rep.Defects, "дефектов после rename")
+	assert.Equal(t, int64(1), rep.Defects, "defects after rename")
 	got, err := readReport(rep.DefectsFile)
 	require.NoError(t, err)
 	src, dst := `{"_id":"k","v":"a"}`, `{"_id":"k","v":"b"}`
-	assert.Equal(t, report{{NS: db + ".moved", ID: json.RawMessage(`"k"`), Reason: "различается: v", Src: &src, Dst: &dst}}, got)
+	assert.Equal(t, report{{NS: db + ".moved", ID: json.RawMessage(`"k"`), Reason: "differs: v", Src: &src, Dst: &dst}}, got)
 }
 
-// drop в окне: ждавшие ключи удалённой коллекции — «не проверено» с причиной
-// drop, а не дефект.
+// drop in the window: the waiting keys of the dropped collection are unverified with the reason
+// drop, not a defect.
 func TestIntegrationVerifyDrop(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -570,26 +570,25 @@ func TestIntegrationVerifyDrop(t *testing.T) {
 	since := srcNow(t)
 	insert(ctx, t, srcClient, db, doc("k", "a"))
 	require.NoError(t, srcClient.Database(db).Collection("items").Drop(ctx))
-	writeCkpt(t, db, since) // ключ не готов: он ждёт в очереди, когда приходит drop
+	writeCkpt(t, db, since) // the key is not ready: it is waiting in the queue when the drop arrives
 	tickSrc(t)
 	cfg := itConfig(db, since)
 	cfg.StateDir = t.TempDir()
 	vr := startVerify(t, cfg)
-	vr.until(func(s status) bool { return s.Unverified == 1 }, "ключ удалённой коллекции не проверен")
+	vr.until(func(s status) bool { return s.Unverified == 1 }, "the key of the dropped collection is unverified")
 
 	rep, err := vr.stop()
 
 	require.NoError(t, err)
 	assert.Equal(t, counts{Unverified: 1}, rep.counts)
-	assert.Zero(t, rep.Queue, "ключей в очереди при выходе")
+	assert.Zero(t, rep.Queue, "keys in the queue at exit")
 	got, err := readReport(rep.UnverifiedFile)
 	require.NoError(t, err)
 	assert.Equal(t, report{{NS: db + ".items", ID: json.RawMessage(`"k"`), Reason: reasonDrop}}, got)
 }
 
-// Остановленная сверка продолжается с файла позиции: ключи из очереди проверены
-// по одному разу, событие между запусками прочитано с сохранённого токена,
-// --since не нужна.
+// A stopped verification resumes from the position file: the keys from the queue are checked once
+// each, an event between the runs is read from the saved token, --since is not needed.
 func TestIntegrationVerifyResume(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -597,18 +596,18 @@ func TestIntegrationVerifyResume(t *testing.T) {
 	since := srcNow(t)
 	insert(ctx, t, srcClient, db, doc(1, "a"), doc(2, "a"), doc(3, "a"))
 	insert(ctx, t, dstClient, db, doc(1, "a"), doc(2, "a"), doc(3, "a"))
-	writeCkpt(t, db, since) // ключи не готовы: очередь не пустеет
+	writeCkpt(t, db, since) // the keys are not ready: the queue does not become empty
 	tickSrc(t)
 	cfg := itConfig(db, since)
 	cfg.StateDir = t.TempDir()
 	first := startVerify(t, cfg)
-	first.until(func(s status) bool { return s.queue == 3 }, "три ключа в очереди")
+	first.until(func(s status) bool { return s.queue == 3 }, "three keys are in the queue")
 	rep, err := first.stop()
 	require.NoError(t, err)
-	require.Equal(t, 3, rep.Queue, "ключей в очереди при остановке")
+	require.Equal(t, 3, rep.Queue, "keys in the queue at stop")
 	insert(ctx, t, srcClient, db, doc(4, "a"))
 	insert(ctx, t, dstClient, db, doc(4, "a"))
-	writeCkpt(t, db, srcNow(t)) // до запуска: иначе поток, восстановленный из позиции, уже «догнал» прежний чекпойнт
+	writeCkpt(t, db, srcNow(t)) // before start: else the stream restored from the position has already "caught up" with the old checkpoint
 	followCkpt(t, db)
 	cfg.Since = 0
 	cfg.UntilCaughtUp = true
@@ -617,11 +616,11 @@ func TestIntegrationVerifyResume(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, counts{Checked: 4, Matched: 4}, rep.counts)
-	assert.Equal(t, 0, rep.Queue, "ключей в очереди при выходе")
+	assert.Equal(t, 0, rep.Queue, "keys in the queue at exit")
 }
 
-// startReplicator запускает настоящий репликатор одноимённой пары баз db с
-// since; cleanup отменяет его, ждёт возврата и снимает аренду.
+// startReplicator starts a real replicator of the pair of databases with the same name db from
+// since; cleanup cancels it, waits for it to return and releases the lease.
 func startReplicator(t *testing.T, db string, since bson.Timestamp) {
 	t.Helper()
 	r := replicator.New(srcClient, dstClient, replicator.Config{StartTS: since.T, BatchSize: 100, DB: db, DstDB: db})
@@ -633,7 +632,7 @@ func startReplicator(t *testing.T, db string, since bson.Timestamp) {
 		select {
 		case <-done:
 		case <-time.After(waitTimeout):
-			assert.Fail(t, "репликатор не остановился")
+			assert.Fail(t, "the replicator did not stop")
 		}
 		rctx, rcancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer rcancel()
@@ -641,29 +640,29 @@ func startReplicator(t *testing.T, db string, since bson.Timestamp) {
 	})
 }
 
-// waitApplied ждёт, пока позиция чекпойнта db станет строго позже ts.
+// waitApplied waits until the checkpoint position of db becomes strictly later than ts.
 func waitApplied(t *testing.T, db string, ts bson.Timestamp) {
 	t.Helper()
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		pos, ok, err := replicator.AppliedPosition(ctx, dstClient, db, db)
-		if !assert.NoError(c, err) || !assert.True(c, ok, "позиция чекпойнта есть") {
+		if !assert.NoError(c, err) || !assert.True(c, ok, "checkpoint position exists") {
 			return
 		}
-		assert.True(c, pos.After(ts), "позиция %v не позже %v", pos, ts)
-	}, waitTimeout, 100*time.Millisecond, "репликатор применил запись")
+		assert.True(c, pos.After(ts), "position %v is not after %v", pos, ts)
+	}, waitTimeout, 100*time.Millisecond, "the replicator applied the write")
 }
 
-// startWriter по кругу обновляет документы db.items с _id 0..49 (upsert), пока
-// не вызван stop (и до конца теста).
+// startWriter updates the documents of db.items with _id 0..49 in a circle (upsert) until stop is
+// called (and until the end of the test).
 func startWriter(t *testing.T, db string) (stop func()) {
 	t.Helper()
 	coll := srcClient.Database(db).Collection("items")
 	quit, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
-		tick := time.NewTicker(10 * time.Millisecond) // темп нагрузки: ~100 записей в секунду
+		tick := time.NewTicker(10 * time.Millisecond) // load rate: ~100 writes per second
 		defer tick.Stop()
 		for n := 0; ; n++ {
 			select {
@@ -674,7 +673,7 @@ func startWriter(t *testing.T, db string) (stop func()) {
 			ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
 			_, err := coll.UpdateOne(ctx, bson.M{"_id": n % 50}, bson.M{"$set": bson.M{"n": n}}, options.UpdateOne().SetUpsert(true))
 			cancel()
-			if !assert.NoError(t, err, "запись писателя") {
+			if !assert.NoError(t, err, "write of the writer") {
 				return
 			}
 		}
@@ -690,8 +689,8 @@ func startWriter(t *testing.T, db string) (stop func()) {
 	return stop
 }
 
-// Сквозной: настоящий репликатор при живых записях — сверка до догона без
-// дефектов; затем испорченный на цели документ — дефект при продолжении.
+// End to end: a real replicator under live writes, a verification until it catches up, without
+// defects; then a document corrupted on the target is a defect on resuming.
 func TestIntegrationVerifyReplicator(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
@@ -707,25 +706,25 @@ func TestIntegrationVerifyReplicator(t *testing.T) {
 	rep, err := startVerify(t, cfg).wait()
 
 	require.NoError(t, err)
-	assert.Positive(t, rep.Checked, "ключей проверено при живых записях")
-	assert.Zero(t, rep.Defects, "дефектов при живых записях")
+	assert.Positive(t, rep.Checked, "keys checked during live writes")
+	assert.Zero(t, rep.Defects, "defects during live writes")
 
 	stopWriter()
 	tk := srcAt(ctx, t, db, func(ctx context.Context, c *mongo.Collection) error {
 		_, insErr := c.InsertOne(ctx, doc("k", "a"))
 		return insErr
 	})
-	// строго за tk: позиция, равная tk, не значит, что k применён, и
-	// --until-caught-up не стал бы его ждать
+	// strictly past tk: a position equal to tk does not mean that k is applied, and
+	// --until-caught-up would not wait for it
 	waitApplied(t, db, tk)
 	setV(ctx, t, dstClient, db, "k", "b")
 
 	rep, err = startVerify(t, cfg).wait()
 
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), rep.Defects, "дефектов после порчи документа k")
+	assert.Equal(t, int64(1), rep.Defects, "defects after document k was corrupted")
 	got, err := readReport(rep.DefectsFile)
 	require.NoError(t, err)
 	src, dst := `{"_id":"k","v":"a"}`, `{"_id":"k","v":"b"}`
-	assert.Equal(t, report{{NS: db + ".items", ID: json.RawMessage(`"k"`), Reason: "различается: v", Src: &src, Dst: &dst}}, got)
+	assert.Equal(t, report{{NS: db + ".items", ID: json.RawMessage(`"k"`), Reason: "differs: v", Src: &src, Dst: &dst}}, got)
 }

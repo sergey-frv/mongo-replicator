@@ -4,6 +4,6 @@ package panel
 
 import "os"
 
-// foreground — проверка группы переднего плана есть только для Unix; без неё панель
-// клавиатуру не читает.
+// foreground: the check of the foreground group exists only for Unix; without it the panel does not
+// read the keyboard.
 func foreground(*os.File) bool { return false }

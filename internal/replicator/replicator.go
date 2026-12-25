@@ -1,12 +1,12 @@
-// Package replicator — односторонняя репликация MongoDB через change streams.
+// Package replicator is one-way MongoDB replication through change streams.
 //
-// Назначение: миграция и непрерывная репликация одной базы между кластерами
-// (в т.ч. одной версии, например 8.0 → 8.0), когда oplog replay, mongorestore
-// и mongosync неприменимы.
+// Purpose: migration and continuous replication of a single database between clusters (including
+// clusters of the same version, for example 8.0 → 8.0) when oplog replay, mongorestore and
+// mongosync are not applicable.
 //
-// Гарантии: at-least-once + идемпотентные операции (replace-upsert и delete
-// по _id). После сбоя поток продолжается с последнего сохранённого resume
-// token; повторно применённые события дают то же итоговое состояние.
+// Guarantees: at-least-once + idempotent operations (replace-upsert and delete by _id). After a
+// failure the stream continues from the last saved resume token; events applied again give the same
+// final state.
 package replicator
 
 import (
@@ -22,72 +22,72 @@ import (
 	"github.com/sergey-frv/mongo-replicator/internal/traffic"
 )
 
-// SystemDBs — служебные базы, которые не реплицируются.
+// SystemDBs are the system databases, which are not replicated.
 var SystemDBs = []string{"admin", "config", "local"}
 
-// Config — параметры репликации.
+// Config holds the replication parameters.
 type Config struct {
-	StartTS    uint32            // unix-сек, старт при отсутствии чекпойнта
-	BatchSize  int               // максимум операций в одной пачке записи
-	DB         string            // база источника
-	DstDB      string            // база цели; New: пусто — как DB
-	ApplyDrops []string          // namespace источника (<DB>.<коллекция>), drop которых разрешён
-	Traffic    *traffic.Counters // счётчики байт клиентов (их диалеры); nil — трафик не учитывается
-	StateFile  string            // файл состояния процесса на машине (statefile.Path); пусто — не пишется
-	StateDir   string            // каталог файлов состояния для сводки по машине; пусто — сводки нет
-	Cluster    string            // ключ кластера цели (statefile.Path): сверяется с файлом состояния
+	StartTS    uint32            // unix seconds, the start when there is no checkpoint
+	BatchSize  int               // maximum number of operations in one write batch
+	DB         string            // source database
+	DstDB      string            // target database; New: empty means same as DB
+	ApplyDrops []string          // source namespaces (<DB>.<collection>) whose drop is allowed
+	Traffic    *traffic.Counters // byte counters of the clients (their dialers); nil: traffic is not counted
+	StateFile  string            // state file of the process on the machine (statefile.Path); empty: not written
+	StateDir   string            // directory of state files for the summary of the machine; empty: no summary
+	Cluster    string            // key of the target cluster (statefile.Path): compared with the state file
 }
 
-// Replicator переносит изменения из src в dst.
+// Replicator carries changes from src over to dst.
 type Replicator struct {
 	src, dst *mongo.Client
 	cfg      Config
 
-	// разрешённые drop: коллекция вычёркивается сразу после применения её drop.
-	// Если чекпойнт за drop не записался, повтор Run снова получит этот drop,
-	// но коллекции на цели уже нет — он пропускается веткой «на цели нет»
+	// allowed drops: a collection is crossed out right after its drop is applied.
+	// If the checkpoint after the drop was not saved, a repeated Run gets this drop again, but the collection
+	// is no longer on the target, so the drop is skipped by the "not on the target" branch
 	applyDrops map[string]bool
 
 	pending batch
-	saved   bson.Raw // последний записанный в чекпойнт токен
+	saved   bson.Raw // last token written to the checkpoint
 	applied atomic.Int64
-	lastTS  bson.Timestamp // clusterTime последнего прочитанного события
+	lastTS  bson.Timestamp // clusterTime of the last event read
 
-	appliedTS bson.Timestamp // время последнего сохранённого токена: всё до него на цели
+	appliedTS bson.Timestamp // time of the last saved token: everything before it is on the target
 
-	// лог прогресса переживает перезапуски Run: при ретраях лаг тоже виден
+	// the progress log survives restarts of Run: the lag is visible during retries too
 	lastLog     time.Time
 	lastN       int64
 	lastTraffic traffic.Info
 
-	owner      string        // владелец аренды базы цели (newOwner): один на экземпляр, и для повторных Run
-	leaseTTL   time.Duration // срок аренды
-	leaseRenew time.Duration // интервал продления
-	// отправка последнего успешного захвата или продления; nil — аренда не захвачена.
-	// time.Time с монотонными показаниями: перевод часов хоста не сдвигает проверку срока
+	owner      string        // owner of the target database lease (newOwner): one per instance, also for repeated Runs
+	leaseTTL   time.Duration // lease term
+	leaseRenew time.Duration // renewal interval
+	// when the last successful acquisition or renewal was sent; nil: the lease is not acquired. time.Time
+	// with a monotonic reading: a change of the host clock does not shift the expiry check
 	leaseOK atomic.Pointer[time.Time]
 
-	// файл состояния (Config.StateFile): читается один раз за процесс, пишет его
-	// горутина-писатель от загрузки до Release
-	stateLoaded bool          // загрузка была; повторный Run её не повторяет, пока аренда остаётся нашей
-	stateBase   traffic.Info  // накопленное прошлыми процессами
-	stateFrom   traffic.Info  // снимок счётчиков, от которого к stateBase прибавляется трафик процесса
-	stateSaved  traffic.Info  // снимок счётчиков в последней успешной записи файла
-	stateEvery  time.Duration // интервал записи
-	stateStop   chan struct{} // остановка писателя; nil — писатель не запущен
-	stateDone   chan struct{} // закрывается, когда писатель вышел
+	// state file (Config.StateFile): read once, and again after the lease was not ours
+	// (retakeState); written by the writer goroutine from the load until Release
+	stateLoaded bool          // the load was done; a repeated Run does not repeat it while the lease stays ours
+	stateBase   traffic.Info  // accumulated by previous processes
+	stateFrom   traffic.Info  // counter snapshot from which the traffic of the process is added to stateBase
+	stateSaved  traffic.Info  // counter snapshot in the last successful write of the file
+	stateEvery  time.Duration // write interval
+	stateStop   chan struct{} // stops the writer; nil: the writer is not running
+	stateDone   chan struct{} // closed when the writer has exited
 
-	machineEvery time.Duration // интервал сводки трафика на машине
-	lastMachine  time.Time     // время последней сводки
+	machineEvery time.Duration // interval of the traffic summary for the machine
+	lastMachine  time.Time     // time of the last summary
 
-	mu sync.Mutex // st: читает Status из другой горутины
-	st Status     // без Applied и Traffic: их Status берёт из счётчиков
+	mu sync.Mutex // st: Status reads it from another goroutine
+	st Status     // without Applied and Traffic: Status takes them from the counters
 
-	ddlHook func() // тесты: вызывается в начале applyDDL
+	ddlHook func() // tests: called at the start of applyDDL
 }
 
-// New создаёт репликатор. dst должен быть подключён с w:majority,
-// чтобы чекпойнт не обогнал данные при failover.
+// New creates a replicator. dst must be connected with w:majority, so that the checkpoint does not
+// get ahead of the data on failover.
 func New(src, dst *mongo.Client, cfg Config) *Replicator {
 	if cfg.DstDB == "" {
 		cfg.DstDB = cfg.DB
@@ -105,21 +105,21 @@ func New(src, dst *mongo.Client, cfg Config) *Replicator {
 	}
 }
 
-// Applied возвращает число применённых на цели DML-операций.
+// Applied returns the number of DML operations applied on the target.
 func (r *Replicator) Applied() int64 { return r.applied.Load() }
 
-// Run захватывает аренду базы цели, открывает поток и работает до ошибки или отмены
-// контекста. Аренда продлевается в своей горутине; потерянная аренда останавливает Run.
-// По возврату аренда не снимается (повторный Run её подхватит): снять — Release.
-// Несохранённый хвост прошлого запуска отбрасывается: его перечитаем с чекпойнта.
+// Run acquires the lease of the target database, opens the stream and works until an error or until
+// the context is canceled. The lease is renewed in its own goroutine; a lost lease stops Run.
+// On return the lease is not released (a repeated Run will pick it up): Release releases it.
+// The unsaved tail of the previous run is dropped: it will be read again from the checkpoint.
 func (r *Replicator) Run(ctx context.Context) (retErr error) {
 	if r.cfg.DB == "" {
-		return errors.New("не задана база источника")
+		return errors.New("source database is not set")
 	}
-	// «остановлен»: при временной ошибке main сразу сменит на «повтор» (SetRetry)
+	// "stopped": on a temporary error main will change it to "retry" at once (SetRetry)
 	defer func() { r.stopped(ctx, retErr) }()
 	r.pending = batch{}
-	// и при ошибке: если Run раз за разом падает, лаг в логе всё равно растёт
+	// on an error too: if Run fails time after time, the lag in the log still grows
 	defer r.logProgress(ctx)
 
 	acquired := time.Now()
@@ -137,14 +137,15 @@ func (r *Replicator) Run(ctx context.Context) (retErr error) {
 		defer close(renewed)
 		r.renewLease(runCtx, cancel)
 	}()
-	// и при панике: горутина продления не переживает Run
+	// on a panic too: the renewal goroutine does not outlive Run
 	defer func() {
 		cancel(nil)
 		<-renewed
 	}()
 
 	err = r.stream(runCtx)
-	// Run отменён арендой, а не вызывающим: причина важнее ошибки отменённой операции
+	// Run was canceled by the lease, not by the caller: the cause matters more than the error of
+	// the canceled operation
 	if cause := context.Cause(runCtx); cause != nil && ctx.Err() == nil {
 		return cause
 	}

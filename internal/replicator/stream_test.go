@@ -8,13 +8,13 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// Поток не тащит updateDescription: с ним событие большого документа превышает 16 МБ.
+// The stream does not carry updateDescription: with it an event of a large document exceeds 16 MB.
 func TestStreamPipeline(t *testing.T) {
 	require.Len(t, streamPipeline, 2)
 	assert.Equal(t, bson.D{{Key: "$match", Value: bson.D{{Key: "$or", Value: bson.A{
 		bson.D{{Key: "ns.coll", Value: bson.D{{Key: "$ne", Value: "_replicator_checkpoint"}}}},
 		bson.D{{Key: "operationType", Value: "rename"}},
-	}}}}}, streamPipeline[0], "сначала фильтр служебной коллекции, rename проходит")
+	}}}}}, streamPipeline[0], "the reserved collection filter comes first, rename passes")
 	assert.Equal(t, bson.D{{Key: "$unset", Value: "updateDescription"}}, streamPipeline[1])
 }
 
@@ -25,9 +25,9 @@ func TestCheckNSAllowed(t *testing.T) {
 		name string
 		ev   event
 	}{
-		{"своя база", event{OperationType: "insert", NS: own}},
-		{"rename внутри базы", event{OperationType: "rename", NS: own, To: &namespace{DB: "a", Coll: "d"}}},
-		{"invalidate без ns", event{OperationType: "invalidate"}},
+		{"own database", event{OperationType: "insert", NS: own}},
+		{"rename within the database", event{OperationType: "rename", NS: own, To: &namespace{DB: "a", Coll: "d"}}},
+		{"invalidate without ns", event{OperationType: "invalidate"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			err := checkNS(cfg, &c.ev)
@@ -43,11 +43,11 @@ func TestCheckNSForeign(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		ev   event
-		want string // подстрока ошибки
+		want string // substring of the error
 	}{
-		{"чужая ns", event{OperationType: "insert", NS: foreign}, "insert x.c"},
-		{"чужая to", event{OperationType: "rename", NS: own, To: &foreign}, "rename a.c → x.c"},
-		{"ns базы цели", event{OperationType: "insert", NS: namespace{DB: "b", Coll: "c"}}, "insert b.c"},
+		{"foreign ns", event{OperationType: "insert", NS: foreign}, "insert x.c"},
+		{"foreign to", event{OperationType: "rename", NS: own, To: &foreign}, "rename a.c → x.c"},
+		{"ns of the target database", event{OperationType: "insert", NS: namespace{DB: "b", Coll: "c"}}, "insert b.c"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			err := checkNS(cfg, &c.ev)

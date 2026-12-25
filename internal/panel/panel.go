@@ -1,5 +1,5 @@
-// Package panel — панель статуса репликации в терминале (bubbletea): лаг, операции,
-// DDL и трафик; консольный лог выводится над ней.
+// Package panel is the replication status panel in the terminal (bubbletea): lag, operations, DDL
+// and traffic; the console log is printed above it.
 package panel
 
 import (
@@ -16,8 +16,8 @@ import (
 	"github.com/sergey-frv/mongo-replicator/internal/replicator"
 )
 
-// defaultWidth, defaultHeight — размер окна, пока bubbletea не сообщил размер, и без
-// терминала; высота панели в строчном режиме — по её тексту
+// defaultWidth and defaultHeight are the window size until bubbletea reports the size, and without
+// a terminal; the height of the panel in inline mode follows its text
 const (
 	defaultWidth  = 80
 	defaultHeight = 24
@@ -25,31 +25,31 @@ const (
 
 type (
 	tickMsg  struct{}
-	finalMsg struct{} // репликация закончилась: последний снимок и выход
+	finalMsg struct{} // replication has ended: the last snapshot and exit
 )
 
-// panel — модель панели статуса. Снимок берётся раз в секунду, точки графиков — разница
-// с предыдущим снимком за секунду; история графиков и догона копится здесь, а не в
-// репликаторе.
+// panel is the model of the status panel. A snapshot is taken once per second, the points of the
+// graphs are the difference from the previous snapshot per second; the history of the graphs and of
+// catch-up is accumulated here, not in the replicator.
 //
-// Время снимка — now при обработке тика, а не время из tea.Tick: таймер отдаёт плановый
-// срок, и после Ctrl+Z ждавший тик пришёл бы со сроком до приостановки, а счётчики —
-// после неё.
+// The time of a snapshot is now when the tick is handled, not the time from tea.Tick: the timer
+// gives the planned time, and after Ctrl+Z the tick that was waiting would come with a time before
+// the suspension, while the counters would be from after it.
 type panel struct {
 	status func() replicator.Status
 	now    func() time.Time
 	st     replicator.Status
-	at     time.Time // когда снят st
+	at     time.Time // when st was taken
 	prevSt replicator.Status
-	prevAt time.Time // нулевое — предыдущего снимка нет
-	width  int       // ширина окна из tea.WindowSizeMsg
+	prevAt time.Time // zero means there is no previous snapshot
+	width  int       // window width from tea.WindowSizeMsg
 
-	rate, srcIn, dstOut series // операций в секунду, байт в секунду источника ↓ и цели ↑
+	rate, srcIn, dstOut series // operations per second, bytes per second of the source ↓ and the target ↑
 	catchUp             catchUp
 
-	sendSignal func(os.Signal) // сигнал своему процессу (клавиши Ctrl+C, Ctrl+\)
-	jobControl func() bool     // есть ли управление заданиями (можно ли Ctrl+Z)
-	exitSig    os.Signal       // отправить после выхода панели (Ctrl+\)
+	sendSignal func(os.Signal) // a signal to its own process (keys Ctrl+C, Ctrl+\)
+	jobControl func() bool     // whether there is job control (whether Ctrl+Z is possible)
+	exitSig    os.Signal       // send after the panel exits (Ctrl+\)
 }
 
 func newPanel(status func() replicator.Status) *panel {
@@ -69,8 +69,8 @@ func (m *panel) snapshot() {
 	m.st, m.at = m.status(), m.now()
 }
 
-// addPoints добавляет в графики разницу с предыдущим снимком за секунду. Счётчик,
-// который уменьшился (новый процесс, сброс), даёт 0.
+// addPoints adds to the graphs the difference from the previous snapshot per second. A counter that
+// has decreased (a new process, a reset) gives 0.
 func (m *panel) addPoints() {
 	dt := m.at.Sub(m.prevAt).Seconds()
 	if dt <= 0 {
@@ -81,7 +81,8 @@ func (m *panel) addPoints() {
 	m.dstOut.push(perSec(m.st.Traffic.DstOut, m.prevSt.Traffic.DstOut, dt))
 }
 
-// perSec — прирост счётчика за секунду; сравнение до вычитания: uint64 не уходит в минус
+// perSec is the growth of a counter per second; the comparison is before the subtraction: uint64
+// does not go below zero
 func perSec(cur, prev uint64, dt float64) float64 {
 	if cur < prev {
 		return 0
@@ -97,8 +98,8 @@ func (m *panel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 	case tickMsg:
-		// первый тик — без точки: предыдущий снимок снят в newPanel, и разница за неполную
-		// секунду — шум
+		// the first tick gives no point: the previous snapshot was taken in newPanel, and the
+		// difference over an incomplete second is noise
 		first := m.prevAt.IsZero()
 		m.snapshot()
 		if !first {
@@ -107,8 +108,8 @@ func (m *panel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.catchUp.update(m.st.Lag, m.at)
 		return m, tick()
 	case finalMsg:
-		// репликация закончилась: тик, обработанный до выхода, точки не добавит — разница
-		// с финальным снимком за доли секунды — шум
+		// replication has ended: a tick handled before the exit will not add a point, because the
+		// difference from the final snapshot over a fraction of a second is noise
 		m.snapshot()
 		m.prevAt = time.Time{}
 		return m, tea.Quit
@@ -116,18 +117,18 @@ func (m *panel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// key переводит клавиши в прежние действия терминала. Панель читает клавиатуру в
-// raw-режиме: без него терминал сам выводил бы набранное и Enter поверх кадра и сбивал
-// перерисовку. В raw-режиме ISIG выключен и клавиши сигналов приходят нажатиями:
-//   - Ctrl+C — SIGINT своему процессу: остановкой управляет main, как без панели;
-//   - Ctrl+\ — SIGQUIT, но только после выхода панели (exitSig): рантайм печатает дамп
-//     и выходит без defer, а в raw-режиме дамп был бы нечитаем и терминал не
-//     восстановился бы;
-//   - Ctrl+Z — приостановка, только при управлении заданиями: в осиротевшей группе
-//     процессов ядро отбрасывает SIGTSTP, и bubbletea навсегда ждал бы SIGCONT.
+// key translates keys into the usual actions of the terminal. The panel reads the keyboard in raw
+// mode: without it the terminal itself would print the typed text and Enter over the frame and
+// break the redrawing. In raw mode ISIG is off, and the signal keys arrive as key presses:
+//   - Ctrl+C is SIGINT to its own process: main controls the stop, as without the panel;
+//   - Ctrl+\ is SIGQUIT, but only after the panel exits (exitSig): the runtime prints a dump and
+//     exits without defer, and in raw mode the dump would be unreadable and the terminal would not
+//     be restored;
+//   - Ctrl+Z is suspension, only with job control: in an orphaned process group the kernel discards
+//     SIGTSTP, and bubbletea would wait for SIGCONT forever.
 //
-// Сравнение по Keystroke: он берёт BaseCode, и Ctrl+С на русской раскладке в
-// kitty-совместимом терминале — тоже ctrl+c (с ReportAlternateKeys во View).
+// The comparison is by Keystroke: it takes BaseCode, so Ctrl+C on a Russian layout in a
+// kitty-compatible terminal is ctrl+c too (with ReportAlternateKeys in View).
 func (m *panel) key(k tea.KeyPressMsg) tea.Cmd {
 	switch k.Keystroke() {
 	case "ctrl+c":
@@ -143,26 +144,26 @@ func (m *panel) key(k tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-// View завершается переводом строки: при выходе рендерер стирает экран от последней
-// строки кадра, без него пропала бы строка состояния.
+// View ends with a newline: on exit the renderer erases the screen from the last line of the frame,
+// and without the newline the last line of the frame would be lost.
 func (m *panel) View() tea.View {
 	v := tea.NewView(renderPanel(view{
 		st: m.st, at: m.at, rate: m.rate, srcIn: m.srcIn, dstOut: m.dstOut, catchUp: m.catchUp,
 	}, m.width) + "\n")
-	v.KeyboardEnhancements.ReportAlternateKeys = true // BaseCode для key
+	v.KeyboardEnhancements.ReportAlternateKeys = true // BaseCode for key
 	return v
 }
 
-// teaWriter — консольный приёмник лога при панели: каждая запись (ConsoleWriter пишет
-// событие одним Write) печатается над панелью. Сообщение печати отдаётся в цикл
-// программы прямо через Send: команда tea.Println из Update выполнялась бы в своей
-// горутине, строки перемешивались бы и терялись бы при выходе, обогнанные tea.Quit.
-// Send после выхода программы — no-op, поэтому запись не блокируется; после закрытия
-// done строки идут в fallback. Program.Println не годится: он пишет в небуферизованный
-// канал без выхода по ctx и после завершения программы блокирует навсегда.
+// teaWriter is the console writer of the log while the panel is shown: each write (ConsoleWriter
+// writes an event with one Write) is printed above the panel. The print message is given to the
+// program loop directly through Send: a tea.Println command from Update would run in its own
+// goroutine, and lines would be mixed up and would be lost on exit, overtaken by tea.Quit. Send
+// after the program exits is a no-op, so a write does not block; after done is closed, lines go to
+// fallback. Program.Println is not suitable: it writes to an unbuffered channel without an exit by
+// ctx and blocks forever after the program ends.
 type teaWriter struct {
 	p        *tea.Program
-	done     <-chan struct{} // закрывается, когда Run программы вернулся
+	done     <-chan struct{} // closed when Run of the program has returned
 	fallback io.Writer
 }
 
@@ -176,15 +177,14 @@ func (w teaWriter) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// Start запускает панель статуса над терминалом. Возвращает приёмник консольного
-// лога, stop — показать финальный снимок и дождаться выхода, и kill — выход без
-// финального снимка с восстановлением терминала (для паники). extra — дополнительные
-// опции программы.
+// Start starts the status panel on the terminal. It returns the writer of the console log, stop,
+// which shows the final snapshot and waits for the exit, and kill, an exit without the final
+// snapshot that restores the terminal (for a panic). extra is additional options of the program.
 //
-// in — терминал, с которого панель читает клавиатуру (на время работы — raw-режим,
-// клавиши — по panel.key), nil — клавиатура не читается и терминал не трогается.
-// *os.File, а не io.Reader: nil-файл в интерфейсе не равен nil, и bubbletea взял бы
-// его вводом. sendSignal отправляет сигнал своему процессу, обязателен при in != nil.
+// in is the terminal from which the panel reads the keyboard (raw mode while it runs, keys by
+// panel.key); nil means that the keyboard is not read and the terminal is not touched. *os.File,
+// not io.Reader: a nil file in an interface is not equal to nil, and bubbletea would take it as the
+// input. sendSignal sends a signal to its own process and is required if in != nil.
 func Start(status func() replicator.Status, out io.Writer, in *os.File, sendSignal func(os.Signal),
 	extra ...tea.ProgramOption,
 ) (console io.Writer, stop, kill func()) {
@@ -192,8 +192,8 @@ func Start(status func() replicator.Status, out io.Writer, in *os.File, sendSign
 	if in != nil {
 		input = tea.WithInput(in)
 	}
-	// размер по умолчанию: без терминала (--progress tty в файл) bubbletea оставил бы 0×0
-	// и не рисовал бы панель; у терминала его заменяет настоящий размер
+	// default size: without a terminal (--progress tty to a file) bubbletea would keep 0×0 and
+	// would not draw the panel; with a terminal the real size replaces it
 	opts := append([]tea.ProgramOption{
 		input, tea.WithoutSignalHandler(), tea.WithOutput(out), tea.WithWindowSize(defaultWidth, defaultHeight),
 	}, extra...)
@@ -208,29 +208,29 @@ func Start(status func() replicator.Status, out io.Writer, in *os.File, sendSign
 			saved *term.State
 		)
 		if in != nil {
-			fd = int(in.Fd()) //nolint:gosec // дескриптор терминала помещается в int
+			fd = int(in.Fd()) //nolint:gosec // the terminal descriptor fits into int
 			saved, _ = term.GetState(fd)
 		}
 		final, err := p.Run()
-		// страховка: при ранней ошибке старта bubbletea выходит, не восстановив терминал
+		// a safeguard: on an early start error bubbletea exits without restoring the terminal
 		if saved != nil {
 			_ = term.Restore(fd, saved)
 		}
 		if err != nil {
-			_, _ = fmt.Fprintf(out, "панель статуса: %v\n", err)
+			_, _ = fmt.Fprintf(out, "status panel: %v\n", err)
 		}
-		// терминал восстановлен — теперь сигнал (Ctrl+\) не испортит его
+		// the terminal is restored, so now the signal (Ctrl+\) will not spoil it
 		if pm, ok := final.(*panel); ok && pm.exitSig != nil {
 			sendSignal(pm.exitSig)
 		}
 	}()
-	// свой done, а не p.Wait: канал Wait создаёт Run, до его старта Wait висит
+	// own done, not p.Wait: Run creates the channel of Wait, and before Run starts Wait hangs
 	stop = func() {
 		p.Send(finalMsg{})
 		<-done
 	}
-	// Quit, а не Kill: Kill восстанавливает терминал из чужой горутины, параллельно
-	// с Run (гонка), а до старта Run съедает shutdownOnce — терминал не восстановится
+	// Quit, not Kill: Kill restores the terminal from another goroutine, in parallel with Run (a
+	// race), and before Run starts it uses up shutdownOnce, so the terminal would not be restored
 	kill = func() {
 		p.Quit()
 		<-done

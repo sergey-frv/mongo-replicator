@@ -14,9 +14,9 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// dropDatabase на источнике: drop коллекций идут перед ним, поэтому без разрешений
-// репликатор останавливается на первом drop; с разрешением всех — на самом dropDatabase,
-// который не разрешается никогда.
+// dropDatabase on the source: the drops of the collections come before it, so without permissions
+// the replicator stops on the first drop; if all of them are allowed, on dropDatabase itself, which
+// is never allowed.
 func TestIntegrationDropDatabaseStops(t *testing.T) {
 	db := prepare(t)
 	dstDB := db + "_v2"
@@ -33,7 +33,7 @@ func TestIntegrationDropDatabaseStops(t *testing.T) {
 	}
 	require.NoError(t, srcClient.Database(db).Drop(ctx))
 
-	// порядок drop коллекций при dropDatabase произвольный
+	// the order of the collection drops in dropDatabase is arbitrary
 	r, err := runErr(t, Config{StartTS: startTS, BatchSize: 1000, DB: db, DstDB: dstDB})
 
 	var de *DropError
@@ -43,9 +43,9 @@ func TestIntegrationDropDatabaseStops(t *testing.T) {
 	assert.EqualValues(t, 4, r.Applied())
 	colls, err := collNames(ctx, dstClient, dstDB)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"a", "b"}, colls, "коллекции на цели целы")
+	assert.Equal(t, []string{"a", "b"}, colls, "collections on the target are intact")
 
-	// разрешение только a: при любом порядке остановка на b, b на цели цела
+	// permission only for a: with any order it stops on b, b is intact on the target
 	_, err = runErr(t, Config{BatchSize: 1000, DB: db, DstDB: dstDB, ApplyDrops: []string{db + ".a"}})
 
 	require.ErrorAs(t, err, &de)
@@ -53,30 +53,31 @@ func TestIntegrationDropDatabaseStops(t *testing.T) {
 	assert.Equal(t, db+".b", de.NS)
 	n, err := dstClient.Database(dstDB).Collection("b").CountDocuments(ctx, bson.D{})
 	require.NoError(t, err)
-	assert.EqualValues(t, 2, n, "неразрешённая коллекция на цели цела")
+	assert.EqualValues(t, 2, n, "collection without a drop permission is intact on the target")
 
-	// с разрешением обеих: обе удалены на цели, остановка на dropDatabase
-	// (a могла быть удалена прошлым запуском — тогда её разрешение не используется)
+	// with permission for both: both are dropped on the target, it stops on dropDatabase (a could
+	// have been dropped by the previous run, then its permission is not used)
 	r, err = runErr(t, Config{BatchSize: 1000, DB: db, DstDB: dstDB, ApplyDrops: []string{db + ".a", db + ".b"}})
 
 	require.ErrorAs(t, err, &de)
 	assert.True(t, de.Database)
 	assert.Equal(t, db, de.NS)
-	assert.NotContains(t, r.applyDrops, db+".b", "разрешение b использовано")
+	assert.NotContains(t, r.applyDrops, db+".b", "permission for b is used up")
 	colls, err = collNames(ctx, dstClient, dstDB)
 	require.NoError(t, err)
 	assert.Empty(t, colls)
-	assert.False(t, dbExists(ctx, t, dstClient, db), "база источника %s появилась на цели", db)
+	assert.False(t, dbExists(ctx, t, dstClient, db), "source database %s appeared on the target", db)
 
-	// чекпойнт стоит перед dropDatabase: рестарт останавливается на нём же
+	// the checkpoint is before dropDatabase: a restart stops on it again
 	_, err = runErr(t, Config{BatchSize: 1000, DB: db, DstDB: dstDB})
 
 	require.ErrorAs(t, err, &de)
 	assert.True(t, de.Database)
 }
 
-// drop коллекции, которая есть на цели, останавливает репликатор: всё до drop на цели,
-// сама коллекция на цели цела, рестарт с чекпойнта останавливается на том же drop.
+// The drop of a collection that exists on the target stops the replicator: everything before the
+// drop is on the target, the collection itself is intact on the target, a restart from the
+// checkpoint stops on the same drop.
 func TestIntegrationDropStops(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -94,7 +95,7 @@ func TestIntegrationDropStops(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, gone.Drop(ctx))
-	_, err := keep.InsertOne(ctx, bson.D{{Key: "_id", Value: int32(10)}}) // после drop: не применяется
+	_, err := keep.InsertOne(ctx, bson.D{{Key: "_id", Value: int32(10)}}) // after the drop: not applied
 	require.NoError(t, err)
 
 	r, err := runErr(t, Config{StartTS: startTS, BatchSize: 1000, DB: db})
@@ -109,8 +110,8 @@ func TestIntegrationDropStops(t *testing.T) {
 		require.NoError(t, countErr)
 		return n
 	}
-	assert.EqualValues(t, 3, count("gone"), "коллекция на цели цела")
-	assert.EqualValues(t, 2, count("keep"), "запись после drop не применена")
+	assert.EqualValues(t, 3, count("gone"), "collection on the target is intact")
+	assert.EqualValues(t, 2, count("keep"), "write after the drop is not applied")
 
 	r, err = runErr(t, Config{BatchSize: 1000, DB: db})
 
@@ -119,7 +120,8 @@ func TestIntegrationDropStops(t *testing.T) {
 	assert.EqualValues(t, 0, r.Applied())
 }
 
-// drop коллекции, которой нет на цели (view не переносится), — WARN, репликация идёт дальше.
+// The drop of a collection that is not on the target (a view is not carried over) is a WARN,
+// replication goes on.
 func TestIntegrationDropAbsentOnTarget(t *testing.T) {
 	db := prepare(t)
 	rn := start(t, Config{StartTS: srcNow(t), BatchSize: 1000, DB: db})
@@ -133,7 +135,8 @@ func TestIntegrationDropAbsentOnTarget(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, src.CreateView(ctx, "v", "c", mongo.Pipeline{}))
 	require.NoError(t, src.Collection("v").Drop(ctx))
-	// time-series приходит как create с viewOn: на цели не создаётся, его drop — тоже пропуск
+	// a time series collection comes as create with viewOn: it is not created on the target, its
+	// drop is skipped too
 	require.NoError(t, src.CreateCollection(ctx, "ts", options.CreateCollection().
 		SetTimeSeriesOptions(options.TimeSeries().SetTimeField("t"))))
 	_, err = src.Collection("ts").InsertOne(ctx, bson.D{{Key: "t", Value: time.Now()}})
@@ -150,33 +153,33 @@ func TestIntegrationDropAbsentOnTarget(t *testing.T) {
 	require.NotNil(t, d)
 	assert.Equal(t, "drop", d.Op)
 	assert.Equal(t, db+".ts", d.NS)
-	assert.Equal(t, "на цели нет, пропущено", d.Details)
+	assert.Equal(t, "not on the target, skipped", d.Details)
 }
 
-// rename коллекции, которой на цели нет (создана до старта, заливка её не перенесла):
-// NamespaceNotFound пропускается, а DDL виден в статусе.
+// A rename of a collection that is not on the target (created before the start, the full load did
+// not carry it over): NamespaceNotFound is skipped, and the DDL is visible in the status.
 func TestIntegrationRenameAbsentOnTargetStatus(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
 	defer cancel()
 	require.NoError(t, srcClient.Database(db).CreateCollection(ctx, "a"))
-	lastSrcSec = srcOpTime(t).T // create — до StartTS
+	lastSrcSec = srcOpTime(t).T // create is before StartTS
 	rn := start(t, Config{StartTS: srcNow(t), BatchSize: 1000, DB: db})
 
 	renameColl(ctx, t, db, "a", "b")
 	rn.waitUntil(func(c *assert.CollectT) error {
 		d := rn.r.Status().LastDDL
-		require.NotNil(c, d, "DDL в статусе")
-		assert.Equal(c, "rename", d.Op, "последний DDL")
+		require.NotNil(c, d, "DDL in the status")
+		assert.Equal(c, "rename", d.Op, "last DDL")
 		return nil
-	}, "rename не появился в статусе за %s", waitTimeout)
+	}, "rename did not appear in the status within %s", waitTimeout)
 
 	s := rn.r.Status()
 	assert.Equal(t, db+".a", s.LastDDL.NS)
-	assert.Equal(t, StateRunning, s.State, "ошибка цели проигнорирована")
+	assert.Equal(t, StateRunning, s.State, "target error is ignored")
 }
 
-// view из заливки есть на цели: его drop применяется без остановки — данных во view нет.
+// A view from the full load exists on the target: its drop is applied without a stop, a view holds no data.
 func TestIntegrationDropViewFromDump(t *testing.T) {
 	db := prepare(t)
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
@@ -197,11 +200,11 @@ func TestIntegrationDropViewFromDump(t *testing.T) {
 
 	names, err := dst.ListCollectionNames(ctx, bson.M{"name": "v"})
 	require.NoError(t, err)
-	assert.Empty(t, names, "view на цели должен быть удалён")
+	assert.Empty(t, names, "view on the target must be dropped")
 }
 
-// $out идёт через временную коллекцию tmp.agg_out.*: удачный — rename поверх цели,
-// неудачный — drop временной коллекции. Ни то, ни другое не останавливает репликатор.
+// $out goes through the temporary collection tmp.agg_out.*: a successful one is a rename over the
+// target, a failed one is a drop of the temporary collection. Neither stops the replicator.
 func TestIntegrationFailedOut(t *testing.T) {
 	db := prepare(t)
 	rn := start(t, Config{StartTS: srcNow(t), BatchSize: 1000, DB: db})
@@ -221,13 +224,13 @@ func TestIntegrationFailedOut(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// удачный $out: индексы out переносятся на временную коллекцию
+	// a successful $out: the indexes of out are carried over to the temporary collection
 	cur, err := c.Aggregate(ctx, mongo.Pipeline{{{Key: "$out", Value: "out"}}})
 	require.NoError(t, err)
 	require.NoError(t, cur.Close(ctx))
 	rn.waitSame(db)
 
-	// дубликат k: unique-индекс временной коллекции не примет $out
+	// a duplicate of k: the unique index of the temporary collection will not accept $out
 	_, err = c.InsertOne(ctx, bson.D{{Key: "_id", Value: int32(3)}, {Key: "k", Value: "a"}})
 	require.NoError(t, err)
 	_, err = c.Aggregate(ctx, mongo.Pipeline{{{Key: "$out", Value: "out"}}})
@@ -242,14 +245,14 @@ func TestIntegrationFailedOut(t *testing.T) {
 
 	tmp, err := dstClient.Database(db).ListCollectionNames(ctx, bson.M{"name": bson.M{"$regex": `^tmp\.agg_out\.`}})
 	require.NoError(t, err)
-	assert.Empty(t, tmp, "временная коллекция $out осталась на цели")
+	assert.Empty(t, tmp, "temporary $out collection is left on the target")
 	n, err := dstClient.Database(db).Collection("out").CountDocuments(ctx, bson.D{})
 	require.NoError(t, err)
-	assert.EqualValues(t, 2, n, "документов out на цели")
+	assert.EqualValues(t, 2, n, "out documents on the target")
 }
 
-// --apply-drop: разрешённый drop применяется в базе цели один раз; повторный drop
-// пересозданной коллекции в том же процессе (Run того же репликатора) — снова остановка.
+// --apply-drop: an allowed drop is applied in the target database once; a second drop of the
+// recreated collection in the same process (Run of the same replicator) is a stop again.
 func TestIntegrationApplyDrop(t *testing.T) {
 	db := prepare(t)
 	dstDB := db + "_v2"
@@ -273,27 +276,27 @@ func TestIntegrationApplyDrop(t *testing.T) {
 	rn.waitSameDBs(db, dstDB)
 	rn.waitQuiet()
 
-	// пересоздание: create и insert применяются
+	// recreation: create and insert are applied
 	_, err = c.InsertOne(ctx, bson.D{{Key: "_id", Value: int32(3)}})
 	require.NoError(t, err)
 	rn.waitSameDBs(db, dstDB)
 	rn.waitQuiet()
 	rn.stop()
 
-	assert.Empty(t, rn.r.applyDrops, "разрешение использовано")
-	assert.Contains(t, logs.String(), "drop применён по --apply-drop")
-	assert.False(t, dbExists(ctx, t, dstClient, db), "база источника %s появилась на цели", db)
+	assert.Empty(t, rn.r.applyDrops, "permission is used up")
+	assert.Contains(t, logs.String(), "drop applied because of --apply-drop")
+	assert.False(t, dbExists(ctx, t, dstClient, db), "source database %s appeared on the target", db)
 
 	require.NoError(t, c.Drop(ctx))
 	runCtx, runCancel := context.WithTimeout(ctx, waitTimeout)
 	defer runCancel()
 	err = rn.r.Run(runCtx)
 
-	require.NoError(t, runCtx.Err(), "Run должен остановиться на drop до таймаута")
+	require.NoError(t, runCtx.Err(), "Run must stop at the drop before the timeout")
 	var de *DropError
 	require.ErrorAs(t, err, &de)
 	assert.Equal(t, db+".c", de.NS)
 	n, err := dstClient.Database(dstDB).Collection("c").CountDocuments(ctx, bson.D{})
 	require.NoError(t, err)
-	assert.EqualValues(t, 1, n, "пересозданная коллекция на цели цела")
+	assert.EqualValues(t, 1, n, "recreated collection on the target is intact")
 }

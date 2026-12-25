@@ -8,16 +8,16 @@ import (
 	"time"
 )
 
-// limiter — «маркерное ведро» для --rate: ёмкость и пополнение — rate маркеров в
-// секунду, один маркер — один запрошенный документ источника (S1 и S2 считаются
-// оба). Часы подставляются: now — текущее время, after — таймер.
+// limiter is a token bucket for --rate: the capacity and the refill are rate tokens per second, one
+// token is one requested source document (S1 and S2 both count). The clock is replaceable: now is
+// the current time, after is a timer.
 type limiter struct {
 	rate  float64
 	now   func() time.Time
 	after func(time.Duration) <-chan time.Time
 
 	mu     sync.Mutex
-	tokens float64 // отрицательное — долг зарезервировавших
+	tokens float64 // a negative value is the debt of those that have reserved
 	last   time.Time
 }
 
@@ -25,13 +25,13 @@ func newLimiter(rate int, now func() time.Time, after func(time.Duration) <-chan
 	return &limiter{rate: float64(rate), now: now, after: after, tokens: float64(rate), last: now()}
 }
 
-// wait ждёт n маркеров. Маркеры резервируются сразу, в порядке вызовов, и
-// ожидается только долг: пачка не обгоняется меньшими. Отмена контекстом
-// возвращает резерв. n больше ёмкости — ошибка вызывающего: пачка ограничена
+// wait waits for n tokens. The tokens are reserved at once, in the order of the calls, and only the
+// debt is waited for: a batch is not overtaken by smaller ones. Cancellation by the context returns
+// the reservation. n greater than the capacity is an error of the caller: a batch is limited to
 // min(maxBatch, rate).
 func (l *limiter) wait(ctx context.Context, n int) error {
 	if float64(n) > l.rate {
-		return fmt.Errorf("запрошено %d маркеров при ёмкости %.0f", n, l.rate)
+		return fmt.Errorf("requested %d tokens with a capacity of %.0f", n, l.rate)
 	}
 	l.mu.Lock()
 	now := l.now()

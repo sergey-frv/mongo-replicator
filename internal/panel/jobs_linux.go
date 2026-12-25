@@ -8,10 +8,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// jobControl — есть ли у процесса управление заданиями: в задании шелла группа
-// процесса своя, отличная от сессии. Без него (контейнер, ssh -t host cmd, script)
-// группа совпадает с сессией и осиротела — ядро отбрасывает SIGTSTP. Отбрасывается он
-// и при унаследованном SIG_IGN (у родителя trap "" TSTP).
+// jobControl reports whether the process has job control: in a shell job the process group is its
+// own, different from the session. Without job control (a container, ssh -t host cmd, script) the
+// group is the same as the session and is orphaned, so the kernel discards SIGTSTP. It is also
+// discarded with an inherited SIG_IGN (the parent has trap "" TSTP).
 func jobControl() bool {
 	sid, err := unix.Getsid(0)
 	if err != nil || unix.Getpgrp() == sid {
@@ -21,9 +21,9 @@ func jobControl() bool {
 	return err == nil && !sigIgnored(string(status), unix.SIGTSTP)
 }
 
-// sigIgnored — sig в маске SigIgn из /proc/<pid>/status; нет маски — считается
-// игнорируемым. Не signal.Ignored: унаследованный SIG_IGN для SIGTSTP рантайм Go не
-// запоминает, и signal.Ignored вернул бы false.
+// sigIgnored reports whether sig is in the SigIgn mask from /proc/<pid>/status; if there is no
+// mask, the signal is considered ignored. Not signal.Ignored: the Go runtime does not remember an
+// inherited SIG_IGN for SIGTSTP, and signal.Ignored would return false.
 func sigIgnored(status string, sig unix.Signal) bool {
 	for line := range strings.Lines(status) {
 		if v, ok := strings.CutPrefix(line, "SigIgn:"); ok {

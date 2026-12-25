@@ -22,15 +22,15 @@ func TestCheckDBs(t *testing.T) {
 		saved     dbPair
 		wantSaved string
 	}{
-		{"другая база источника", dbPair{src: "a", dst: "marketplace_v2"}, `в чекпойнте "a" → "marketplace_v2"`},
-		{"другая база цели", dbPair{src: "marketplace", dst: "marketplace"}, `в чекпойнте "marketplace" → "marketplace"`},
+		{"other source database", dbPair{src: "a", dst: "marketplace_v2"}, `checkpoint has "a" → "marketplace_v2"`},
+		{"other target database", dbPair{src: "marketplace", dst: "marketplace"}, `checkpoint has "marketplace" → "marketplace"`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			err := checkDBs(c.saved, want)
 
 			require.ErrorIs(t, err, ErrDBMismatch)
 			assert.Contains(t, err.Error(), c.wantSaved)
-			assert.Contains(t, err.Error(), `задано "marketplace" → "marketplace_v2"`)
+			assert.Contains(t, err.Error(), `requested "marketplace" → "marketplace_v2"`)
 		})
 	}
 }

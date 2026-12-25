@@ -14,8 +14,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// Поток уровня базы: события других баз (DML и DDL) на цель не попадают,
-// rename внутри базы применяется.
+// A database-level stream: events of other databases (DML and DDL) do not get to the target, a
+// rename within the database is applied.
 func TestIntegrationSingleDB(t *testing.T) {
 	db := prepare(t)
 	other := db + "_other"
@@ -25,7 +25,7 @@ func TestIntegrationSingleDB(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*waitTimeout)
 	defer cancel()
 
-	// сначала события другой базы: они в oplog раньше событий базы теста
+	// events of the other database first: in the oplog they come before the events of the test database
 	o := srcClient.Database(other).Collection("c")
 	require.NoError(t, srcClient.Database(other).CreateCollection(ctx, "c"))
 	_, err := o.Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "k", Value: 1}}, Options: options.Index().SetName("c_k")})
@@ -38,7 +38,7 @@ func TestIntegrationSingleDB(t *testing.T) {
 	_, err = o.UpdateOne(ctx, bson.M{"_id": 1}, bson.D{{Key: "$set", Value: bson.D{{Key: "k", Value: int32(10)}}}})
 	require.NoError(t, err)
 
-	// база теста: insert, rename x → y, update и delete уже в y
+	// test database: insert, rename x → y, update and delete already in y
 	x := srcClient.Database(db).Collection("x")
 	_, err = x.InsertMany(ctx, []any{
 		bson.D{{Key: "_id", Value: int32(1)}, {Key: "v", Value: "a"}},
@@ -53,7 +53,7 @@ func TestIntegrationSingleDB(t *testing.T) {
 	_, err = y.DeleteOne(ctx, bson.M{"_id": 3})
 	require.NoError(t, err)
 
-	// финальная запись: когда она на цели, события other уже пройдены
+	// final write: when it is on the target, the events of other have already been passed
 	_, err = srcClient.Database(db).Collection("z").InsertOne(ctx, bson.D{{Key: "_id", Value: "final"}})
 	require.NoError(t, err)
 
@@ -65,14 +65,14 @@ func TestIntegrationSingleDB(t *testing.T) {
 	assert.Equal(t, []string{"y", "z"}, colls)
 	n, err := dstClient.Database(db).Collection("y").CountDocuments(ctx, bson.D{})
 	require.NoError(t, err)
-	assert.EqualValues(t, 2, n, "документов y на цели")
-	assert.False(t, dbExists(ctx, t, dstClient, other), "база %s попала на цель", other)
-	// 3 insert + update + delete + финальный insert; события other не считаются
+	assert.EqualValues(t, 2, n, "y documents on the target")
+	assert.False(t, dbExists(ctx, t, dstClient, other), "database %s got to the target", other)
+	// 3 insert + update + delete + the final insert; the events of other are not counted
 	assert.EqualValues(t, 6, rn.r.Applied())
 }
 
-// --dst-db: DML и DDL, включая обе стороны rename, применяются в базе цели;
-// база с именем источника на цели не появляется.
+// --dst-db: DML and DDL, including both sides of a rename, are applied in the target database; a
+// database with the source name does not appear on the target.
 func TestIntegrationDstDB(t *testing.T) {
 	db := prepare(t)
 	dstDB := db + "_v2"
@@ -100,17 +100,18 @@ func TestIntegrationDstDB(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, a.Indexes().DropOne(ctx, "a_k"))
 
-	// b — цель второго rename: уйдёт по dropTarget
+	// b is the target of the second rename: it will be removed by dropTarget
 	_, err = b.InsertOne(ctx, bson.D{{Key: "_id", Value: int32(100)}, {Key: "old", Value: true}})
 	require.NoError(t, err)
 	_, err = b.Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "old", Value: 1}}, Options: options.Index().SetName("b_old")})
 	require.NoError(t, err)
 
-	// до rename ждём совпадения: update, прочитанный после rename, придёт с пустым fullDocument
+	// wait for a match before the rename: an update read after the rename comes with an empty
+	// fullDocument
 	rn.waitSameDBs(db, dstDB)
 
-	renameColl(ctx, t, db, "a", "c") // в свободное имя
-	renameColl(ctx, t, db, "c", "b") // поверх существующей
+	renameColl(ctx, t, db, "a", "c") // to a free name
+	renameColl(ctx, t, db, "c", "b") // over an existing one
 	_, err = b.InsertOne(ctx, bson.D{{Key: "_id", Value: int32(10)}, {Key: "code", Value: "c10"}})
 	require.NoError(t, err)
 
@@ -120,15 +121,15 @@ func TestIntegrationDstDB(t *testing.T) {
 	colls, err := collNames(ctx, dstClient, dstDB)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"b"}, colls)
-	assert.Equal(t, []string{"_id_", "a_code_u"}, indexNames(ctx, t, dstClient, dstDB, "b"), "индексы b заменены индексами a")
+	assert.Equal(t, []string{"_id_", "a_code_u"}, indexNames(ctx, t, dstClient, dstDB, "b"), "indexes of b replaced by indexes of a")
 	n, err := dstClient.Database(dstDB).Collection("b").CountDocuments(ctx, bson.D{})
 	require.NoError(t, err)
-	assert.EqualValues(t, 3, n, "0, 1 из a и 10; документ старой b удалён dropTarget")
-	assert.False(t, dbExists(ctx, t, dstClient, db), "база источника %s появилась на цели", db)
+	assert.EqualValues(t, 3, n, "0, 1 from a and 10; document of the old b removed by dropTarget")
+	assert.False(t, dbExists(ctx, t, dstClient, db), "source database %s appeared on the target", db)
 	assert.Equal(t, dbPair{src: db, dst: dstDB}, rn.ckptPair())
 }
 
-// Режим одной базы: чекпойнт помнит базу, рестарт продолжает с токена.
+// Single-database mode: the checkpoint remembers the database, a restart continues from the token.
 func TestIntegrationSingleDBResume(t *testing.T) {
 	db := prepare(t)
 	rn := start(t, Config{StartTS: srcNow(t), BatchSize: 1000, DB: db})
@@ -153,17 +154,17 @@ func TestIntegrationSingleDBResume(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	// без StartTS: продолжить можно только с чекпойнта
+	// without StartTS: it can continue only from the checkpoint
 	rn2 := start(t, Config{BatchSize: 1000, DB: db})
 	rn2.waitSame(db)
 	rn2.waitQuiet()
 
-	assert.EqualValues(t, n, rn2.r.Applied(), "применено после перезапуска: только вставки после остановки")
+	assert.EqualValues(t, n, rn2.r.Applied(), "applied after the restart: only inserts made after the stop")
 	assert.Equal(t, dbPair{src: db, dst: db}, rn2.ckptPair())
 }
 
-// Чекпойнт базы цели записан для другой базы источника: Run отказывается стартовать.
-// Токен произвольный: проверка идёт до открытия потока.
+// The checkpoint of the target database was saved for another source database: Run refuses to start.
+// The token is arbitrary: the check runs before the stream is opened.
 func TestIntegrationDBMismatch(t *testing.T) {
 	cleanDBs(t, "it_mismatch_a", "it_mismatch_b")
 	writeCkpt(t, dbPair{src: "it_mismatch_a", dst: "it_mismatch_a"})
@@ -173,7 +174,7 @@ func TestIntegrationDBMismatch(t *testing.T) {
 	require.ErrorIs(t, err, ErrDBMismatch)
 	assert.ErrorContains(t, err, `"it_mismatch_a" → "it_mismatch_a"`)
 
-	// у другой базы цели свой чекпойнт, а его нет
+	// the other target database has its own checkpoint, and it does not exist
 	_, err = runErr(t, Config{BatchSize: 1000, DB: "it_mismatch_b"})
 
 	require.ErrorIs(t, err, ErrNoStartPoint)
@@ -182,10 +183,11 @@ func TestIntegrationDBMismatch(t *testing.T) {
 
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, ErrDBMismatch)
-	assert.ErrorContains(t, err, "открытие change stream", "чекпойнт прочитан, сервер отверг токен-заглушку")
+	assert.ErrorContains(t, err, "open change stream", "checkpoint was read, the server rejected the stub token")
 }
 
-// Другая база цели — другой чекпойнт: чужой не подхватывается, стартовать не с чего.
+// A different target database means a different checkpoint: the checkpoint of another target
+// database is not picked up, there is nothing to start from.
 func TestIntegrationDstDBMismatch(t *testing.T) {
 	cleanDBs(t, "it_mismatch_a", "it_mismatch_a2", "it_mismatch_a3")
 	writeCkpt(t, dbPair{src: "it_mismatch_a", dst: "it_mismatch_a2"})
@@ -196,11 +198,11 @@ func TestIntegrationDstDBMismatch(t *testing.T) {
 
 	_, err = runErr(t, Config{BatchSize: 1000, DB: "it_mismatch_a"})
 
-	require.ErrorIs(t, err, ErrNoStartPoint, "без --dst-db цель — база источника")
+	require.ErrorIs(t, err, ErrNoStartPoint, "without --dst-db the target is the source database")
 
 	_, err = runErr(t, Config{BatchSize: 1000, DB: "it_mismatch_a", DstDB: "it_mismatch_a2"})
 
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, ErrDBMismatch)
-	assert.ErrorContains(t, err, "открытие change stream", "чекпойнт прочитан, сервер отверг токен-заглушку")
+	assert.ErrorContains(t, err, "open change stream", "checkpoint was read, the server rejected the stub token")
 }

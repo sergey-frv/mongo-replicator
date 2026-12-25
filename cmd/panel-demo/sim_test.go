@@ -24,19 +24,19 @@ func TestSimStep(t *testing.T) {
 		retry   int
 		lastErr string
 	}{
-		{"запуск", time.Second, replicator.StateStarting, 0, 0, -1, 0, ""},
-		{"начало потока", 2 * time.Second, replicator.StateRunning, 2401, 12000, 26*time.Hour + 8*time.Minute, 0, ""},
-		{"догон", 10 * time.Second, replicator.StateRunning, 2401, 12000, 18*time.Hour + 40*time.Minute, 0, ""},
-		{"хвост выше догона", 29970 * time.Millisecond, replicator.StateRunning, 7, 30, 120060 * time.Millisecond, 0, ""},
-		{"начало хвоста", 30 * time.Second, replicator.StateRunning, 7, 30, 2 * time.Minute, 0, ""},
-		{"хвост", 60 * time.Second, replicator.StateRunning, 7, 30, time.Minute, 0, ""},
-		{"конец хвоста", 86 * time.Second, replicator.StateRunning, 7, 30, 8 * time.Second, 0, ""},
-		{"ровный поток", 90 * time.Second, replicator.StateRunning, 3, 11, time.Second, 0, ""},
-		{"начало повтора", 100 * time.Second, replicator.StateRetry, 0, 0, -1, 1,
-			"bulk write в marketplace.links: connection reset by peer (демо)"},
-		{"повтор", 105 * time.Second, replicator.StateRetry, 0, 0, -1, 1,
-			"bulk write в marketplace.links: connection reset by peer (демо)"},
-		{"конец повтора", 110 * time.Second, replicator.StateRunning, 3, 10, 1400 * time.Millisecond, 0, ""},
+		{"starting", time.Second, replicator.StateStarting, 0, 0, -1, 0, ""},
+		{"start of the stream", 2 * time.Second, replicator.StateRunning, 2401, 12000, 26*time.Hour + 8*time.Minute, 0, ""},
+		{"catch-up", 10 * time.Second, replicator.StateRunning, 2401, 12000, 18*time.Hour + 40*time.Minute, 0, ""},
+		{"tail above catch-up", 29970 * time.Millisecond, replicator.StateRunning, 7, 30, 120060 * time.Millisecond, 0, ""},
+		{"start of the tail", 30 * time.Second, replicator.StateRunning, 7, 30, 2 * time.Minute, 0, ""},
+		{"tail", 60 * time.Second, replicator.StateRunning, 7, 30, time.Minute, 0, ""},
+		{"end of the tail", 86 * time.Second, replicator.StateRunning, 7, 30, 8 * time.Second, 0, ""},
+		{"steady stream", 90 * time.Second, replicator.StateRunning, 3, 11, time.Second, 0, ""},
+		{"start of retry", 100 * time.Second, replicator.StateRetry, 0, 0, -1, 1,
+			"bulk write to marketplace.links: connection reset by peer (demo)"},
+		{"retry", 105 * time.Second, replicator.StateRetry, 0, 0, -1, 1,
+			"bulk write to marketplace.links: connection reset by peer (demo)"},
+		{"end of retry", 110 * time.Second, replicator.StateRunning, 3, 10, 1400 * time.Millisecond, 0, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			demo := newSim(simStart)
@@ -54,7 +54,7 @@ func TestSimStep(t *testing.T) {
 	}
 }
 
-// После окна повтора поток снова идёт: повтор и ошибка сброшены.
+// After the retry window the stream runs again: the retry and the error are reset.
 func TestSimLeavesRetry(t *testing.T) {
 	demo := newSim(simStart)
 	demo.step(simStart.Add(105 * time.Second))
@@ -67,7 +67,7 @@ func TestSimLeavesRetry(t *testing.T) {
 	assert.Empty(t, st.LastErr)
 }
 
-// Applied копится по шагам, а в окне повтора счётчики потока стоят.
+// Applied accumulates over the steps, and in the retry window the counters of the stream stand still.
 func TestSimRetryKeepsCounters(t *testing.T) {
 	demo := newSim(simStart)
 	demo.step(simStart.Add(10 * time.Second))
@@ -76,7 +76,7 @@ func TestSimRetryKeepsCounters(t *testing.T) {
 	demo.step(simStart.Add(105 * time.Second))
 
 	st := demo.status()
-	assert.Equal(t, int64(4802), st.Applied, "два шага догона по 2401")
+	assert.Equal(t, int64(4802), st.Applied, "two catch-up steps of 2401")
 	assert.Equal(t, 12000.0, st.Rate)
 	assert.Equal(t, 18*time.Hour+28*time.Minute+48*time.Second, st.Lag)
 }
@@ -89,7 +89,7 @@ func TestSimAppliedAt(t *testing.T) {
 	assert.Equal(t, time.Date(2026, 10, 17, 12, 1, 36, 900_000_000, time.UTC), demo.status().AppliedAt)
 }
 
-// Пачка, трафик процесса и сводка машины на ровном потоке: 4 операции за шаг.
+// The batch, the process traffic and the machine summary on a steady stream: 4 operations per step.
 func TestSimBatchAndTraffic(t *testing.T) {
 	demo := newSim(simStart)
 
@@ -114,8 +114,8 @@ func TestSimLastDDL(t *testing.T) {
 		up   time.Duration
 		want *replicator.DDLInfo
 	}{
-		{"ещё нет", 20 * time.Second, nil},
-		{"есть", 21 * time.Second, &replicator.DDLInfo{At: time.Date(2026, 10, 17, 12, 0, 21, 0, time.UTC), Op: "createIndexes",
+		{"not yet", 20 * time.Second, nil},
+		{"present", 21 * time.Second, &replicator.DDLInfo{At: time.Date(2026, 10, 17, 12, 0, 21, 0, time.UTC), Op: "createIndexes",
 			NS: "marketplace.OrderItems", Details: "slug_1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -134,8 +134,8 @@ func TestSimRetryWarn(t *testing.T) {
 	enter := demo.step(simStart.Add(105 * time.Second))
 	again := demo.step(simStart.Add(106 * time.Second))
 
-	assert.Equal(t, []string{"ошибка репликации, повтор (демо)"}, enter, "вход в повтор")
-	assert.Empty(t, again, "второй шаг в окне повтора")
+	assert.Equal(t, []string{"replication failed, retrying (demo)"}, enter, "entering retry")
+	assert.Empty(t, again, "second step in the retry window")
 }
 
 func TestSimPeriodicWarn(t *testing.T) {
@@ -146,11 +146,11 @@ func TestSimPeriodicWarn(t *testing.T) {
 	early := demo.step(simStart.Add(35*time.Second + 800*time.Millisecond))
 	next := demo.step(simStart.Add(36 * time.Second))
 
-	want := []string{"marketplace.links: коллекция создана без опций источника, проверьте вручную (демо)"}
-	assert.Empty(t, before, "ровно 10 с с запуска")
-	assert.Equal(t, want, first, "первый после 10 с")
-	assert.Empty(t, early, "24,8 с после предыдущего")
-	assert.Equal(t, want, next, "ровно 25 с после предыдущего")
+	want := []string{"marketplace.links: collection created without the source options, check it manually (demo)"}
+	assert.Empty(t, before, "exactly 10 s after the start")
+	assert.Equal(t, want, first, "first one after 10 s")
+	assert.Empty(t, early, "24.8 s after the previous one")
+	assert.Equal(t, want, next, "exactly 25 s after the previous one")
 }
 
 func TestSimStopped(t *testing.T) {

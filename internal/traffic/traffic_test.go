@@ -14,7 +14,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// echoServer принимает одно соединение: читает want байт и отвечает reply байтами.
+// echoServer accepts one connection: reads want bytes and answers with reply bytes.
 func echoServer(t *testing.T, want, reply int) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -42,8 +42,8 @@ func TestTrafficDialers(t *testing.T) {
 		dialer  options.ContextDialer
 		in, out *atomic.Uint64
 	}{
-		{"источник", tr.SrcDialer(), &tr.SrcIn, &tr.SrcOut},
-		{"цель", tr.DstDialer(), &tr.DstIn, &tr.DstOut},
+		{"source", tr.SrcDialer(), &tr.SrcIn, &tr.SrcOut},
+		{"target", tr.DstDialer(), &tr.DstIn, &tr.DstOut},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			addr := echoServer(t, sent, got)
@@ -56,7 +56,7 @@ func TestTrafficDialers(t *testing.T) {
 
 			n, err := c.Write(bytes.Repeat([]byte{'s'}, sent))
 			require.NoError(t, err)
-			require.Equal(t, sent, n, "записано байт")
+			require.Equal(t, sent, n, "bytes written")
 			_, err = io.ReadFull(c, make([]byte, got))
 			require.NoError(t, err)
 
@@ -67,7 +67,7 @@ func TestTrafficDialers(t *testing.T) {
 	assert.Equal(t, Info{SrcIn: got, SrcOut: sent, DstIn: got, DstOut: sent}, tr.Snapshot())
 }
 
-// partialConn отдаёт часть байт вместе с ошибкой.
+// partialConn returns some of the bytes together with an error.
 type partialConn struct {
 	net.Conn
 	n   int
@@ -89,15 +89,15 @@ func TestCountingConnPartial(t *testing.T) {
 
 	n, err := c.Read(make([]byte, 10))
 
-	assert.Equal(t, 3, n, "прочитано байт")
+	assert.Equal(t, 3, n, "bytes read")
 	var ne net.Error
 	require.ErrorAs(t, err, &ne)
 	assert.True(t, ne.Timeout())
-	assert.Equal(t, timeoutErr{}, err, "ошибка не обёрнута")
+	assert.Equal(t, timeoutErr{}, err, "error is not wrapped")
 
 	n, err = c.Write(make([]byte, 10))
 
-	assert.Equal(t, 3, n, "записано байт")
+	assert.Equal(t, 3, n, "bytes written")
 	assert.Equal(t, timeoutErr{}, err)
 
 	assert.Equal(t, uint64(3), in.Load())
@@ -116,7 +116,7 @@ func TestCountingConnDeadline(t *testing.T) {
 	_, err = c.Read(make([]byte, 1))
 
 	var ne net.Error
-	require.ErrorAs(t, err, &ne, "таймаут виден драйверу как net.Error")
+	require.ErrorAs(t, err, &ne, "the driver sees the timeout as net.Error")
 	assert.True(t, ne.Timeout())
 	assert.Zero(t, tr.SrcIn.Load())
 }

@@ -9,49 +9,60 @@ import (
 	"github.com/sergey-frv/mongo-replicator/internal/replicator"
 )
 
-// permanent сообщает, что ретраи ошибку не исправят и нужен оператор.
+// newFullLoad is the common end of the hints: the old checkpoint and old collections must not get into
+// the new load, so the README steps use a new target database and delete nothing.
+const newFullLoad = `do a new full load into a new, empty target database, see "New full load" in README.md`
+
+// permanent reports that retries will not fix the error and an operator is needed.
 func permanent(err error) bool { return hint(err) != "" }
 
-// hint — подсказка оператору по перманентной ошибке; "" — ошибка временная.
+// hint is a hint to the operator for a permanent error; "" means the error is temporary.
 func hint(err error) string {
 	var dropErr *replicator.DropError
 	switch {
 	case errors.As(err, &dropErr) && dropErr.Database:
-		return "база удалена на источнике; на цели данные остались — нужна новая полная заливка: " +
-			"удалите <dst-db>._replicator_checkpoint (или всю базу цели) и залейте заново с --start-ts"
+		return "the database was dropped on the source; the target may have the last copy of the data; " +
+			"only if the database was created again, " + newFullLoad
 	case errors.As(err, &dropErr):
-		return fmt.Sprintf("на источнике удалена коллекция %s (вручную, перенос в другую базу или dropDatabase); "+
-			"если удаление ожидаемое — перезапустите с --apply-drop %s", dropErr.NS, dropErr.NS)
+		return fmt.Sprintf("collection %s was dropped on the source (manually, by a move to another database or by dropDatabase); "+
+			"check the source first: if the whole database was dropped, do not use --apply-drop, "+
+			"the target may have the last copy of the data; if only this collection was dropped, after the dump, "+
+			"and it must be deleted on the target too, restart with the option --apply-drop and the name of this collection, quoted for the shell, "+
+			"without --start-ts and without START_TS in the environment", dropErr.NS)
 	case replicator.IsEventTooLarge(err):
-		return "событие изменения на источнике больше 16 МБ — change stream не может его отдать; " +
-			"нужна новая полная заливка цели с --start-ts позже этого изменения"
+		return "a change event on the source is larger than 16 MB, the change stream cannot return it; " +
+			newFullLoad + "; --start-ts must be later than this change"
 	case replicator.IsHistoryLost(err):
-		return "точка возобновления выпала из oplog источника — нужна новая полная заливка цели"
+		return "the resume point fell out of the source oplog; if the application does not use the target yet, " + newFullLoad
 	case errors.Is(err, replicator.ErrNoStartPoint):
-		return "задайте --start-ts"
+		return "check --dst-db: this target database has no checkpoint; " +
+			"only if no replicator has been started with a start time since the dump was restored, set --start-ts to a moment before the dump; " +
+			"otherwise, if the application does not use the target yet, " + newFullLoad
 	case errors.Is(err, replicator.ErrDBMismatch):
-		return "чекпойнт этой базы цели записан для другой базы источника: верните прежний --db " +
-			"или удалите <dst-db>._replicator_checkpoint (или всю базу цели) и залейте заново"
+		return "check --db and --dst-db: this target database belongs to another replication; " +
+			"only if both are right, " + newFullLoad
 	case errors.Is(err, replicator.ErrLeaseHeld):
-		return "другой процесс реплицирует эту базу; если он упал — аренда истечёт через ≤60 с"
+		return "another process replicates this database; if it no longer runs, its lease expires in ≤60 s"
 	case errors.Is(err, replicator.ErrLeaseLost):
-		return "аренду забрал другой процесс — проверьте, не запущены ли два репликатора на одну базу"
+		return "another process took the lease, or the checkpoint was deleted: " +
+			"check whether two replicators are running for the same database, then start again without --start-ts and " +
+			"without START_TS in the environment"
 	case errors.Is(err, replicator.ErrForeignNamespace):
-		return "в потоке событие другой базы — сообщите о баге"
+		return "the stream has an event of another database: report this bug"
 	case errors.Is(err, replicator.ErrStreamInvalidated):
-		return "поток закрыт сервером; на цели данные остались — нужна новая полная заливка: " +
-			"удалите <dst-db>._replicator_checkpoint (или всю базу цели) и залейте заново с --start-ts"
+		return "the server closed the stream, the source database was probably dropped; the target may have the last copy of the data; " +
+			"only if the source database exists, " + newFullLoad
 	case errors.Is(err, replicator.ErrReservedCollection):
-		return "на источнике коллекция переименована в служебное имя _replicator_checkpoint или из него: " +
-			"переименуйте её на источнике в другое имя и сделайте новую полную заливку"
+		return "a collection was renamed on the source to the reserved name _replicator_checkpoint or from it: " +
+			"rename it on the source to another name, then " + newFullLoad
 	case replicator.IsDBCaseConflict(err):
-		return "на цели есть база с тем же именем в другом регистре — проверьте --dst-db"
+		return "the target has a database with the same name in a different letter case: check --dst-db"
 	}
 	return ""
 }
 
-// isAuthFailed сообщает, что сервер отверг аутентификацию (AuthenticationFailed, код 18):
-// Ping возвращает её как mongo.CommandError.
+// isAuthFailed reports that the server rejected the authentication (AuthenticationFailed, code 18):
+// Ping returns it as mongo.CommandError.
 func isAuthFailed(err error) bool {
 	var se mongo.ServerError
 	return errors.As(err, &se) && se.HasErrorCode(18)

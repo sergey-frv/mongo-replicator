@@ -7,26 +7,30 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
-// ErrNoStartPoint — на цели нет чекпойнта и StartTS не задан: неизвестно, откуда читать поток.
-var ErrNoStartPoint = errors.New("чекпойнта нет и start-ts не задан: неизвестно, откуда читать")
+// ErrNoStartPoint means that there is no checkpoint on the target and StartTS is not set: it is
+// unknown where to start reading the stream.
+var ErrNoStartPoint = errors.New("no checkpoint and no start-ts: unknown where to start reading")
 
-// ErrDBMismatch — чекпойнт базы цели записан для другой базы источника, чем задана: продолжать с него значило бы тихо разойтись с источником.
-var ErrDBMismatch = errors.New("чекпойнт записан для другой пары баз")
+// ErrDBMismatch means that the checkpoint of the target database was saved for another pair of
+// databases (source or target) than the requested one: continuing from it would mean silently
+// diverging from the source.
+var ErrDBMismatch = errors.New("checkpoint belongs to another pair of databases")
 
-// ErrStreamInvalidated — поток закрыт сервером событием invalidate: продолжить его
-// нельзя, токен invalidate не сохраняется. В потоке базы invalidate идёт за dropDatabase,
-// на котором репликатор останавливается раньше (*DropError).
-var ErrStreamInvalidated = errors.New("поток инвалидирован (dropDatabase базы)")
+// ErrStreamInvalidated means that the server closed the stream with an invalidate event: the stream
+// cannot be continued, the token of invalidate is not saved. In a database-level stream invalidate
+// follows dropDatabase, on which the replicator stops earlier (*DropError).
+var ErrStreamInvalidated = errors.New("change stream invalidated (dropDatabase)")
 
-// ErrForeignNamespace — в потоке уровня базы событие другой базы: так не бывает,
-// но применять его на цели значило бы писать не в ту базу.
-var ErrForeignNamespace = errors.New("событие другой базы в потоке")
+// ErrForeignNamespace means that a database-level stream has an event of another database: this
+// does not happen, but applying it on the target would mean writing to the wrong database.
+var ErrForeignNamespace = errors.New("event of another database in the stream")
 
-// ErrReservedCollection — на источнике коллекция переименована в служебное имя ckptColl
-// или из него: на цели под этим именем лежит чекпойнт, применять такой rename нельзя.
-var ErrReservedCollection = errors.New("rename в служебную коллекцию " + ckptColl + " или из неё")
+// ErrReservedCollection means that a collection on the source was renamed to the reserved name
+// ckptColl or from it: on the target the checkpoint is stored under this name, such a rename must
+// not be applied.
+var ErrReservedCollection = errors.New("rename to the reserved collection " + ckptColl + " or from it")
 
-// Коды ошибок сервера.
+// Server error codes.
 const (
 	codeNamespaceNotFound       = 26
 	codeIndexNotFound           = 27
@@ -37,36 +41,36 @@ const (
 	codeBSONObjectTooLarge      = 10334
 )
 
-// IsEventTooLarge сообщает, что событие потока больше 16 МБ: сервер не может его отдать,
-// и повтор с того же токена упрётся в него снова.
+// IsEventTooLarge reports whether a stream event is larger than 16 MB: the server cannot return it,
+// and a retry from the same token will hit it again.
 func IsEventTooLarge(err error) bool {
 	return hasCode(err, codeBSONObjectTooLarge)
 }
 
-// IsHistoryLost сообщает, что точка возобновления выпала из oplog источника:
-// продолжать поток нельзя, нужна новая полная заливка цели.
+// IsHistoryLost reports whether the resume point has fallen out of the source oplog: the stream
+// cannot be continued, a new full load of the target is needed.
 func IsHistoryLost(err error) bool {
 	return hasCode(err, codeChangeStreamHistoryLost, codeChangeStreamFatal)
 }
 
-// IsDBCaseConflict сообщает, что на цели уже есть база с тем же именем в другом регистре:
-// сервер отвергает любую запись в --dst-db, ретраи не помогут.
+// IsDBCaseConflict reports whether the target already has a database with the same name in a
+// different case: the server rejects any write to --dst-db, retries will not help.
 func IsDBCaseConflict(err error) bool {
 	return hasCode(err, codeDatabaseDifferCase)
 }
 
-// DropError — на источнике удалена коллекция или база, на цели удаление не применено:
-// такие операции не предусмотрены, решает оператор.
+// DropError means that a collection or a database was dropped on the source and the drop was not
+// applied on the target: such operations are not expected, the operator decides what to do.
 type DropError struct {
-	NS       string // namespace коллекции источника; для dropDatabase — имя базы
+	NS       string // namespace of the source collection; for dropDatabase, the database name
 	Database bool   // dropDatabase
 }
 
 func (e *DropError) Error() string {
 	if e.Database {
-		return fmt.Sprintf("на источнике удалена база %s, на цели не применено", e.NS)
+		return fmt.Sprintf("database %s dropped on the source, not applied on the target", e.NS)
 	}
-	return fmt.Sprintf("на источнике удалена коллекция %s, на цели не применено", e.NS)
+	return fmt.Sprintf("collection %s dropped on the source, not applied on the target", e.NS)
 }
 
 func hasCode(err error, codes ...int) bool {

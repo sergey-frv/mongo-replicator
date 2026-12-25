@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// seriesOf — series, в которую по порядку добавлены vals
+// seriesOf is a series to which vals are added in order
 func seriesOf(vals ...float64) series {
 	var s series
 	for _, v := range vals {
@@ -44,8 +44,8 @@ func TestSeriesFull(t *testing.T) {
 
 	vals := s.values()
 	assert.Len(t, vals, 60)
-	assert.Equal(t, []float64{1, 2}, vals[:2], "старые — первыми")
-	assert.Equal(t, 60.0, vals[59], "новое — последним")
+	assert.Equal(t, []float64{1, 2}, vals[:2], "old values are first")
+	assert.Equal(t, 60.0, vals[59], "new value is last")
 	assert.Equal(t, 60, s.count)
 }
 
@@ -54,8 +54,8 @@ func TestSeriesOverflow(t *testing.T) {
 
 	vals := s.values()
 	assert.Len(t, vals, 60)
-	assert.Equal(t, []float64{3, 4}, vals[:2], "1 и 2 вытеснены")
-	assert.Equal(t, 62.0, vals[59], "новое — последним")
+	assert.Equal(t, []float64{3, 4}, vals[:2], "1 and 2 are evicted")
+	assert.Equal(t, 62.0, vals[59], "new value is last")
 	assert.Equal(t, 62, s.count)
 }
 
@@ -65,8 +65,8 @@ func TestCatchUpEnter(t *testing.T) {
 		lag    time.Duration
 		active bool
 	}{
-		{"ниже минуты", 59 * time.Second, false},
-		{"минута", time.Minute, true},
+		{"below one minute", 59 * time.Second, false},
+		{"one minute", time.Minute, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -95,8 +95,8 @@ func TestCatchUpExit(t *testing.T) {
 		active bool
 		points int
 	}{
-		{"ниже 10 с", 9 * time.Second, false, 0},
-		{"10 с", 10 * time.Second, true, 2},
+		{"below 10 s", 9 * time.Second, false, 0},
+		{"10 s", 10 * time.Second, true, 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -164,7 +164,7 @@ func TestCatchUpWindowKeepsLast30s(t *testing.T) {
 		{clock(12, 0, 10), 170 * time.Second},
 		{clock(12, 0, 20), 160 * time.Second},
 		{clock(12, 0, 40), 150 * time.Second},
-	}, c.points, "точка 12:00:00 старше 30 с")
+	}, c.points, "point 12:00:00 is older than 30 s")
 }
 
 func TestCatchUpWindowKeepsTwoPoints(t *testing.T) {
@@ -192,7 +192,7 @@ func TestCatchUpEstimate(t *testing.T) {
 
 	c.update(100*time.Second, clock(12, 0, 10))
 
-	assert.Equal(t, "~50с до 0", c.estimate(clock(12, 0, 10)), "лаг падает на 2 с в секунду")
+	assert.Equal(t, "~50s left", c.estimate(clock(12, 0, 10)), "lag falls by 2 s per second")
 }
 
 func TestCatchUpEstimateLagFlat(t *testing.T) {
@@ -201,8 +201,8 @@ func TestCatchUpEstimateLagFlat(t *testing.T) {
 		at   time.Time
 		want string
 	}{
-		{"30 с без изменений", clock(12, 0, 40), "~50с до 0"},
-		{"дольше 30 с", clock(12, 0, 41), "лаг не снижается"},
+		{"30 s without changes", clock(12, 0, 40), "~50s left"},
+		{"longer than 30 s", clock(12, 0, 41), "lag is not decreasing"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -212,7 +212,7 @@ func TestCatchUpEstimateLagFlat(t *testing.T) {
 
 			c.update(100*time.Second, tc.at)
 
-			assert.Equal(t, tc.want, c.estimate(tc.at), "лаг 1м40с с 12:00:10")
+			assert.Equal(t, tc.want, c.estimate(tc.at), "lag is 1m40s since 12:00:10")
 		})
 	}
 }
@@ -231,7 +231,7 @@ func TestCatchUpEstimateLagRising(t *testing.T) {
 
 	c.update(130*time.Second, clock(12, 0, 10))
 
-	assert.Equal(t, "лаг не снижается", c.estimate(clock(12, 0, 10)))
+	assert.Equal(t, "lag is not decreasing", c.estimate(clock(12, 0, 10)))
 }
 
 func TestCatchUpEstimateBeyond99Days(t *testing.T) {
@@ -240,5 +240,5 @@ func TestCatchUpEstimateBeyond99Days(t *testing.T) {
 
 	c.update(100*24*time.Hour-time.Second, clock(12, 0, 10))
 
-	assert.Equal(t, "лаг не снижается", c.estimate(clock(12, 0, 10)), "оценка ~1000 дней")
+	assert.Equal(t, "lag is not decreasing", c.estimate(clock(12, 0, 10)), "estimate is ~1000 days")
 }

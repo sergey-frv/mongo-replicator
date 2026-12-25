@@ -9,40 +9,40 @@ import (
 	"unicode"
 
 	"charm.land/lipgloss/v2"
-	xansi "github.com/charmbracelet/x/ansi" // ansi — регулярка в тестах пакета
+	xansi "github.com/charmbracelet/x/ansi" // ansi is a regular expression in the tests of the package
 
 	"github.com/sergey-frv/mongo-replicator/internal/replicator"
 	"github.com/sergey-frv/mongo-replicator/internal/statefile"
 )
 
 var (
-	labelStyle = lipgloss.NewStyle().Faint(true) // подписи, единицы, заголовки, рамки графиков
+	labelStyle = lipgloss.NewStyle().Faint(true) // labels, units, titles, frames of graphs
 	valueStyle = lipgloss.NewStyle().Bold(true)
 	okStyle    = lipgloss.NewStyle().Foreground(lipgloss.Green)
 	warnStyle  = lipgloss.NewStyle().Foreground(lipgloss.Yellow)
 	errStyle   = lipgloss.NewStyle().Foreground(lipgloss.Red)
 
-	lagGoodStyle = valueStyle.Foreground(lipgloss.Green)  // лаг < lagSlow
-	lagSlowStyle = valueStyle.Foreground(lipgloss.Yellow) // лаг < lagBad
+	lagGoodStyle = valueStyle.Foreground(lipgloss.Green)  // lag < lagSlow
+	lagSlowStyle = valueStyle.Foreground(lipgloss.Yellow) // lag < lagBad
 	lagBadStyle  = valueStyle.Foreground(lipgloss.Red)
 
-	rateStyle = lipgloss.NewStyle().Foreground(lipgloss.Cyan)    // график скорости
-	srcStyle  = lipgloss.NewStyle().Foreground(lipgloss.Green)   // график источника
-	dstStyle  = lipgloss.NewStyle().Foreground(lipgloss.Magenta) // график цели
-	barStyle  = lipgloss.NewStyle().Foreground(lipgloss.Yellow)  // полоса догона
+	rateStyle = lipgloss.NewStyle().Foreground(lipgloss.Cyan)    // rate graph
+	srcStyle  = lipgloss.NewStyle().Foreground(lipgloss.Green)   // source graph
+	dstStyle  = lipgloss.NewStyle().Foreground(lipgloss.Magenta) // target graph
+	barStyle  = lipgloss.NewStyle().Foreground(lipgloss.Yellow)  // catch-up bar
 )
 
 const (
-	indentCols = 2  // отступ строк блока
-	labelCols  = 11 // колонка подписей
-	valueCols  = 15 // колонка значений: «↓ 1023.5 KiB/с» — 14
+	indentCols = 2  // indent of the lines of a block
+	labelCols  = 11 // label column
+	valueCols  = 15 // value column: "↓ 1023.5 KiB/s" is 14
 
 	lagSlow = 10 * time.Second
 	lagBad  = time.Minute
 )
 
-// view — всё, что показывает панель: снимок st, снятый в at, история для графиков
-// (операций/с, байт/с с источника и на цель) и состояние догона.
+// view is everything the panel shows: the snapshot st taken at the time at, the history for the
+// graphs (operations/s, bytes/s from the source and to the target) and the state of catch-up.
 type view struct {
 	st                  replicator.Status
 	at                  time.Time
@@ -50,12 +50,12 @@ type view struct {
 	catchUp             catchUp
 }
 
-// renderPanel — текст панели v для окна шириной width.
+// renderPanel is the text of the panel v for a window of the given width.
 func renderPanel(v view, width int) string {
 	st := v.st
 	lines := []string{
 		headLine(v, width),
-		blockLine("репликация", width),
+		blockLine("replication", width),
 		lagLine(v, width),
 		rateLine(v, width),
 		appliedLine(st, width),
@@ -64,10 +64,10 @@ func renderPanel(v view, width int) string {
 		lines = append(lines, ddlLine(st.LastDDL, width))
 	}
 	lines = append(lines,
-		blockLine("трафик", width),
-		trafficLine("источник", "↓", v.srcIn, srcStyle, labelStyle.Render("всего ↓ ")+fmtBytes(st.Traffic.SrcIn)+
+		blockLine("traffic", width),
+		trafficLine("source", "↓", v.srcIn, srcStyle, labelStyle.Render("total ↓ ")+fmtBytes(st.Traffic.SrcIn)+
 			labelStyle.Render(" ↑ ")+fmtBytes(st.Traffic.SrcOut), width),
-		trafficLine("цель", "↑", v.dstOut, dstStyle, labelStyle.Render("всего ↑ ")+fmtBytes(st.Traffic.DstOut)+
+		trafficLine("target", "↑", v.dstOut, dstStyle, labelStyle.Render("total ↑ ")+fmtBytes(st.Traffic.DstOut)+
 			labelStyle.Render(" ↓ ")+fmtBytes(st.Traffic.DstIn), width))
 	if st.Machine != nil {
 		lines = append(lines, machineLine(st.Machine, width))
@@ -78,13 +78,13 @@ func renderPanel(v view, width int) string {
 	return strings.Join(lines, "\n")
 }
 
-// headLine — шапка: значок и состояние, пара баз и время с запуска
+// headLine is the header: icon and state, the pair of databases and the time since the start
 func headLine(v view, width int) string {
 	st := v.st
 	var state string
 	switch {
 	case st.State == replicator.StateRunning && v.catchUp.active:
-		state = warnStyle.Render("◐ догоняет")
+		state = warnStyle.Render("◐ catching up")
 	case st.State == replicator.StateRunning:
 		state = okStyle.Render("● " + st.State)
 	case st.State == replicator.StateRetry:
@@ -96,25 +96,26 @@ func headLine(v view, width int) string {
 	default:
 		state = labelStyle.Render("◌ " + st.State)
 	}
-	extra := plainText(st.DB+" → "+st.DstDB) + labelStyle.Render("   с запуска ") + valueStyle.Render(fmtDuration(v.at.Sub(st.Started)))
+	extra := plainText(st.DB+" → "+st.DstDB) + labelStyle.Render("   uptime ") + valueStyle.Render(fmtDuration(v.at.Sub(st.Started)))
 	return withExtra(state, lipgloss.Width(state)+2, extra, width)
 }
 
-// blockLine — заголовок блока с линией до ширины окна
+// blockLine is the title of a block with a line up to the window width
 func blockLine(name string, width int) string {
 	s := "── " + name + " "
 	return labelStyle.Render(s + strings.Repeat("─", max(width-lipgloss.Width(s), 0)))
 }
 
-// lagLine — лаг; при догоне (только в работе и с известным лагом) — полоса, процент и
-// оценка, иначе — до какого времени источника всё применено. Доля догона — не больше 99%:
-// на хвосте лаг ещё секунды, а от стартового лага в часы это уже округлилось бы до 100%;
-// конец догона — исчезновение полосы. Процент — вниз, +1e-9 — поправка на погрешность
-// float (0.58*100 = 57.99999999999999).
+// lagLine is the lag; during catch-up (only while running and with a known lag) also a bar, a
+// percentage and an estimate, otherwise the source time up to which everything is applied. The
+// share of catch-up is no more than 99%: at the tail the lag is still seconds, and against a
+// starting lag of hours this would already round to 100%; the end of catch-up is the disappearance
+// of the bar. The percentage is rounded down, +1e-9 corrects the float error (0.58*100 =
+// 57.99999999999999).
 func lagLine(v view, width int) string {
 	st := v.st
 	if st.Lag < 0 {
-		return row("лаг", labelStyle.Render("неизвестен"), "", "", width)
+		return row("lag", labelStyle.Render("unknown"), "", "", width)
 	}
 	value := lagStyle(st.Lag).Render(fmtDuration(st.Lag))
 	if st.State == replicator.StateRunning && v.catchUp.active {
@@ -123,16 +124,16 @@ func lagLine(v view, width int) string {
 		if e := v.catchUp.estimate(v.at); e != "" {
 			extra += labelStyle.Render(" · " + e)
 		}
-		return row("лаг", value, barStyle.Render(progressBar(frac, barCols)), extra, width)
+		return row("lag", value, barStyle.Render(progressBar(frac, barCols)), extra, width)
 	}
 	extra := ""
 	if !st.AppliedAt.IsZero() {
-		extra = labelStyle.Render("применено до ") + st.AppliedAt.Local().Format(time.TimeOnly)
+		extra = labelStyle.Render("applied up to ") + st.AppliedAt.Local().Format(time.TimeOnly)
 	}
-	return row("лаг", value, "", extra, width)
+	return row("lag", value, "", extra, width)
 }
 
-// lagStyle — цвет лага по порогам lagSlow и lagBad
+// lagStyle is the color of the lag by the thresholds lagSlow and lagBad
 func lagStyle(lag time.Duration) lipgloss.Style {
 	switch {
 	case lag < lagSlow:
@@ -144,31 +145,32 @@ func lagStyle(lag time.Duration) lipgloss.Style {
 	}
 }
 
-// rateLine — скорость: число — Status.Rate (за интервал прогресса, не скачет от пачек),
-// график — по разнице Applied между тиками, диапазон — по средним колонок графика.
+// rateLine is the rate: the number is Status.Rate (over the progress interval, it does not jump
+// because of batches), the graph is by the difference of Applied between ticks, the range is by the
+// averages of the graph columns.
 func rateLine(v view, width int) string {
-	value := valueStyle.Render(fmtRate(v.st.Rate)) + labelStyle.Render("/с")
+	value := valueStyle.Render(fmtRate(v.st.Rate)) + labelStyle.Render("/s")
 	extra := ""
 	if cols := sparkColumns(v.rate); len(cols) > 0 {
 		lo, hi := cols[0], cols[0]
 		for _, c := range cols {
 			lo, hi = min(lo, c), max(hi, c)
 		}
-		extra = fmtRate(lo) + "–" + fmtRate(hi) + labelStyle.Render("/с")
+		extra = fmtRate(lo) + "–" + fmtRate(hi) + labelStyle.Render("/s")
 	}
-	return row("скорость", value, framed(sparkline(v.rate), rateStyle), extra, width)
+	return row("rate", value, framed(sparkline(v.rate), rateStyle), extra, width)
 }
 
-// appliedLine — всего применено и последняя пачка
+// appliedLine is the total applied and the last batch
 func appliedLine(st replicator.Status, width int) string {
 	extra := ""
 	if b := st.LastBatch; b != nil {
-		extra = labelStyle.Render("пачка ") + b.At.Local().Format(time.TimeOnly) + labelStyle.Render(": ") + fmtBatch(b)
+		extra = labelStyle.Render("batch ") + b.At.Local().Format(time.TimeOnly) + labelStyle.Render(": ") + fmtBatch(b)
 	}
-	return row("применено", valueStyle.Render(fmtCount(st.Applied)), "", extra, width)
+	return row("applied", valueStyle.Render(fmtCount(st.Applied)), "", extra, width)
 }
 
-// ddlLine — последний DDL: время в колонке значений, операция и пространство имён — дальше
+// ddlLine is the last DDL: the time in the value column, then the operation and the namespace
 func ddlLine(d *replicator.DDLInfo, width int) string {
 	extra := plainText(d.Op + " " + d.NS)
 	if d.Details != "" {
@@ -177,8 +179,8 @@ func ddlLine(d *replicator.DDLInfo, width int) string {
 	return row("DDL", valueStyle.Render(d.At.Local().Format(time.TimeOnly)), "", extra, width)
 }
 
-// trafficLine — трафик процесса с одной стороны: скорость по последней точке s (arrow —
-// направление), график s и всего байт. Точек ещё нет — «—».
+// trafficLine is the traffic of the process with one side: the speed by the last point of s (arrow
+// is the direction), the graph of s and the total bytes. While there are no points, it is "—".
 func trafficLine(name, arrow string, s series, style lipgloss.Style, extra string, width int) string {
 	speed := "—"
 	if vals := s.values(); len(vals) > 0 {
@@ -186,34 +188,34 @@ func trafficLine(name, arrow string, s series, style lipgloss.Style, extra strin
 	}
 	value := labelStyle.Render(arrow+" ") + valueStyle.Render(speed)
 	if speed != "—" {
-		value += labelStyle.Render("/с")
+		value += labelStyle.Render("/s")
 	}
 	return row(name, value, framed(sparkline(s), style), extra, width)
 }
 
-// machineLine — сводка по файлам состояния машины: число процессов остаётся всегда,
-// остальное — сколько поместится.
+// machineLine is the summary by the state files of the machine: the number of processes always
+// stays, the rest is as much as fits.
 func machineLine(m *statefile.Machine, width int) string {
-	s := strings.Repeat(" ", indentCols) + pad(labelStyle.Render("машина"), labelCols) +
-		labelStyle.Render("процессов ") + valueStyle.Render(strconv.Itoa(m.Processes))
-	extra := labelStyle.Render(", активно ") + valueStyle.Render(strconv.Itoa(m.Active)) +
-		labelStyle.Render(" · на "+m.At.Local().Format("15:04")+"  всего ↓ ") + fmtBytes(m.Traffic.SrcIn) +
+	s := strings.Repeat(" ", indentCols) + pad(labelStyle.Render("machine"), labelCols) +
+		labelStyle.Render("processes ") + valueStyle.Render(strconv.Itoa(m.Processes))
+	extra := labelStyle.Render(", active ") + valueStyle.Render(strconv.Itoa(m.Active)) +
+		labelStyle.Render(" · at "+m.At.Local().Format("15:04")+"  total ↓ ") + fmtBytes(m.Traffic.SrcIn) +
 		labelStyle.Render(" ↑ ") + fmtBytes(m.Traffic.DstOut)
 	return withExtra(s, lipgloss.Width(s), extra, width)
 }
 
-// errLine — ошибка, из-за которой Run вернулся, усечённая по ширине окна
+// errLine is the error because of which Run returned, truncated to the window width
 func errLine(msg string, width int) string {
-	return errStyle.Render(xansi.Truncate("ошибка: "+plainText(msg), width, "…"))
+	return errStyle.Render(xansi.Truncate("error: "+plainText(msg), width, "…"))
 }
 
-// framed — график в тусклой рамке ▏…▕
+// framed is a graph in a faint frame ▏…▕
 func framed(graph string, style lipgloss.Style) string {
 	return labelStyle.Render("▏") + style.Render(graph) + labelStyle.Render("▕")
 }
 
-// row — строка блока: подпись и значение в своих колонках, затем график, если помещается
-// целиком, и дополнительная часть, усечённая до остатка ширины.
+// row is a line of a block: the label and the value in their columns, then the graph if it fits as
+// a whole, and the extra part truncated to the remaining width.
 func row(name, value, graph, extra string, width int) string {
 	s := strings.Repeat(" ", indentCols) + pad(labelStyle.Render(name), labelCols) + value
 	at := indentCols + labelCols + valueCols
@@ -224,8 +226,8 @@ func row(name, value, graph, extra string, width int) string {
 	return withExtra(s, at, extra, width)
 }
 
-// withExtra — s и с колонки at дополнительная часть extra, усечённая до ширины width;
-// если она пуста или не помещается (fit), s остаётся без хвостовых пробелов.
+// withExtra is s and, from the column at, the extra part extra truncated to width; if it is empty
+// or does not fit (fit), s stays without trailing spaces.
 func withExtra(s string, at int, extra string, width int) string {
 	if extra == "" {
 		return s
@@ -237,10 +239,10 @@ func withExtra(s string, at int, extra string, width int) string {
 	return pad(s, at) + e
 }
 
-// plainText готовит внешний текст (имена баз и коллекций, детали DDL, ошибки) к выводу:
-// переводы строк и табуляция — пробелы (многострочный текст сломал бы раскладку), прочие
-// управляющие символы и битый UTF-8 — «�». Иначе ESC из имени коллекции или ошибки сервера
-// дошёл бы до терминала: xansi.Truncate сохраняет escape-последовательности.
+// plainText prepares external text (names of databases and collections, DDL details, errors) for
+// output: newlines and tabs become spaces (multi-line text would break the layout), other control
+// characters and broken UTF-8 become "�". Otherwise ESC from a collection name or a server error
+// would reach the terminal: xansi.Truncate keeps escape sequences.
 func plainText(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
@@ -254,25 +256,25 @@ func plainText(s string) string {
 }
 
 const (
-	sparkCols  = 20 // колонок графика: минута при seriesLen точках
-	sparkPer   = 3  // точек на колонку
-	sparkScale = 5  // последних колонок (15 с), по которым берётся масштаб графика
-	barCols    = 20 // колонок полосы прогресса
-	fitMin     = 8  // меньше этой ширины дополнительная часть строки не выводится
+	sparkCols  = 20 // graph columns: a minute with seriesLen points
+	sparkPer   = 3  // points per column
+	sparkScale = 5  // the last columns (15 s) that set the scale of the graph
+	barCols    = 20 // columns of the progress bar
+	fitMin     = 8  // below this width the extra part of a line is not printed
 )
 
-// sparkLevels — высоты столбиков графика от нуля до максимума
+// sparkLevels are the heights of the graph bars from zero to the maximum
 var sparkLevels = []rune("▁▂▃▄▅▆▇█")
 
-// sparkColumns — средние точек s по колонкам графика, от старых к новым, не больше
-// sparkCols. Колонка — sparkPer точек по абсолютному номеру (count), поэтому полные колонки
-// при новой точке не пересчитываются, а сдвигаются; правая колонка может быть неполной.
+// sparkColumns are the averages of the points of s by graph columns, from old to new, no more than
+// sparkCols. A column is sparkPer points by the absolute number (count), so on a new point full
+// columns are not recalculated but shift; the right column can be incomplete.
 func sparkColumns(s series) []float64 {
 	vals := s.values()
 	if len(vals) == 0 {
 		return nil
 	}
-	first := s.count - len(vals) // абсолютный номер vals[0]
+	first := s.count - len(vals) // absolute number of vals[0]
 	last := (s.count - 1) / sparkPer
 	from := max(first/sparkPer, last-sparkCols+1)
 	sums := make([]float64, last-from+1)
@@ -291,11 +293,11 @@ func sparkColumns(s series) []float64 {
 	return sums
 }
 
-// sparkline — график s в sparkCols колонках: высота столбика — среднее колонки относительно
-// наибольшего среднего последних sparkScale колонок (15 с), чтобы после всплеска (догона)
-// график не оставался плоским минуту; старые колонки выше масштаба упираются в верхний
-// уровень. Если последние колонки нулевые (повтор, остановка), масштаб — по всему окну.
-// Колонки без точек (слева, пока данных меньше минуты) — пробелы.
+// sparkline is the graph of s in sparkCols columns: the height of a bar is the average of the
+// column relative to the largest average of the last sparkScale columns (15 s), so that after a
+// spike (catch-up) the graph does not stay flat for a minute; old columns above the scale stop at
+// the top level. If the last columns are zero (retry, stop), the scale is by the whole window.
+// Columns without points (on the left, while there is less than a minute of data) are spaces.
 func sparkline(s series) string {
 	avgs := sparkColumns(s)
 	top := 0.0
@@ -312,7 +314,7 @@ func sparkline(s series) string {
 	for _, v := range avgs {
 		idx := 0
 		if top > 0 {
-			// ограничение до int: огромное отношение иначе дало бы выход за sparkLevels
+			// the limit is before int: otherwise a huge ratio would go beyond sparkLevels
 			idx = int(math.Round(min(v/top, 1) * float64(len(sparkLevels)-1)))
 		}
 		b.WriteRune(sparkLevels[idx])
@@ -320,21 +322,21 @@ func sparkline(s series) string {
 	return b.String()
 }
 
-// progressBar — полоса из cols колонок, заполненная на долю frac (ограничена 0–1). Число
-// клеток — вниз (+1e-9 — поправка на погрешность float): клетка заполняется, только когда
-// доля её покрыла.
+// progressBar is a bar of cols columns filled by the share frac (limited to 0–1). The number of
+// cells is rounded down (+1e-9 corrects the float error): a cell is filled only when the share has
+// covered it.
 func progressBar(frac float64, cols int) string {
 	n := int(math.Floor(min(max(frac, 0), 1)*float64(cols) + 1e-9))
 	return strings.Repeat("█", n) + strings.Repeat("░", cols-n)
 }
 
-// pad дополняет s пробелами до ширины n. Ширина — по lipgloss.Width: fmt %-Ns считал бы
-// руны escape-последовательностей, а Style.Width переносит длинное на новую строку.
+// pad pads s with spaces to the width n. The width is by lipgloss.Width: fmt %-Ns would count the
+// runes of escape sequences, and Style.Width wraps long text to a new line.
 func pad(s string, n int) string {
 	return s + strings.Repeat(" ", max(n-lipgloss.Width(s), 0))
 }
 
-// fit усекает дополнительную часть строки до ширины n с «…»; при n < fitMin — пусто.
+// fit truncates the extra part of a line to the width n with "…"; if n < fitMin, it is empty.
 func fit(s string, n int) string {
 	if n < fitMin {
 		return ""
@@ -342,7 +344,7 @@ func fit(s string, n int) string {
 	return xansi.Truncate(s, n, "…")
 }
 
-// fmtBatch — состав пачки: «48 (ins 30 · upd 15 · del 3) в links, clicks и ещё 2».
+// fmtBatch is the contents of a batch: "48 (ins 30 · upd 15 · del 3) in links, clicks and 2 more".
 func fmtBatch(b *replicator.BatchInfo) string {
 	o := b.Ops
 	var kinds []string
@@ -354,14 +356,14 @@ func fmtBatch(b *replicator.BatchInfo) string {
 			kinds = append(kinds, fmt.Sprintf("%s %d", k.name, k.n))
 		}
 	}
-	s := fmtCount(int64(o.Ins+o.Upd+o.Rep+o.Del)) + " (" + strings.Join(kinds, " · ") + ") в " + plainText(strings.Join(b.Colls, ", "))
+	s := fmtCount(int64(o.Ins+o.Upd+o.Rep+o.Del)) + " (" + strings.Join(kinds, " · ") + ") in " + plainText(strings.Join(b.Colls, ", "))
 	if b.More > 0 {
-		s += fmt.Sprintf(" и ещё %d", b.More)
+		s += fmt.Sprintf(" and %d more", b.More)
 	}
 	return s
 }
 
-// fmtBytes — байты в двоичных единицах до GiB: 512 B, 1.5 KiB, 40 MiB, 3.1 GiB.
+// fmtBytes is bytes in binary units up to GiB: 512 B, 1.5 KiB, 40 MiB, 3.1 GiB.
 func fmtBytes(n uint64) string {
 	if n < 1024 {
 		return strconv.FormatUint(n, 10) + " B"
@@ -378,12 +380,13 @@ func fmtBytes(n uint64) string {
 	return fmtFloat(v) + " " + unit
 }
 
-// fmtFloat — число с одним знаком после точки, без «.0».
+// fmtFloat is a number with one digit after the point, without ".0".
 func fmtFloat(v float64) string {
 	return strings.TrimSuffix(strconv.FormatFloat(v, 'f', 1, 64), ".0")
 }
 
-// fmtRate — скорость операций: от 10/с целое с группами разрядов (8 803), ниже — один знак (9.9).
+// fmtRate is the rate of operations: from 10/s an integer with digit groups (8 803), below that one
+// digit after the point (9.9).
 func fmtRate(v float64) string {
 	if v >= 10 {
 		return fmtCount(int64(math.Round(v)))
@@ -391,7 +394,7 @@ func fmtRate(v float64) string {
 	return fmtFloat(v)
 }
 
-// fmtCount — целое с группами разрядов через пробел: 1 284 551.
+// fmtCount is an integer with digit groups separated by a space: 1 284 551.
 func fmtCount(n int64) string {
 	s := strconv.FormatInt(n, 10)
 	var b strings.Builder
@@ -404,17 +407,17 @@ func fmtCount(n int64) string {
 	return b.String()
 }
 
-// fmtDuration — длительность до двух единиц, с округлением вниз: 45с, 3м5с, 2ч14м, 3д2ч.
+// fmtDuration is a duration of up to two units, rounded down: 45s, 3m5s, 2h14m, 3d2h.
 func fmtDuration(d time.Duration) string {
 	d = max(d, 0)
 	switch s := int64(d / time.Second); {
 	case s < 60:
-		return fmt.Sprintf("%dс", s)
+		return fmt.Sprintf("%ds", s)
 	case s < 3600:
-		return fmt.Sprintf("%dм%dс", s/60, s%60)
+		return fmt.Sprintf("%dm%ds", s/60, s%60)
 	case s < 86400:
-		return fmt.Sprintf("%dч%dм", s/3600, s%3600/60)
+		return fmt.Sprintf("%dh%dm", s/3600, s%3600/60)
 	default:
-		return fmt.Sprintf("%dд%dч", s/86400, s%86400/3600)
+		return fmt.Sprintf("%dd%dh", s/86400, s%86400/3600)
 	}
 }

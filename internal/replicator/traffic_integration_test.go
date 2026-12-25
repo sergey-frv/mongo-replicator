@@ -20,12 +20,8 @@ import (
 	"github.com/sergey-frv/mongo-replicator/internal/traffic"
 )
 
-// Трафик считается через диалеры клиентов: поток источника отдаёт fullDocument
-// каждой вставки, а запись на цель отправляет его же — оба счётчика не меньше
-// суммарного размера документов. Оценка верна без compressors в URI: со сжатием
-// байт по сети может быть меньше bsonsize.
-// newTrafficIT — newIT со своими клиентами, считающими трафик (у общих из TestMain
-// диалера нет); клиенты закрываются в cleanup теста.
+// newTrafficIT is newIT with its own clients that count traffic (the shared ones from TestMain have
+// no dialer); the clients are closed in the cleanup of the test.
 func newTrafficIT(t *testing.T, cfg Config) *Replicator {
 	t.Helper()
 	tr := &traffic.Counters{}
@@ -43,6 +39,10 @@ func newTrafficIT(t *testing.T, cfg Config) *Replicator {
 	return r
 }
 
+// Traffic is counted through the dialers of the clients: the source stream returns fullDocument of
+// every insert, and the write to the target sends the same document, so both counters are not less
+// than the total size of the documents. The estimate is correct without compressors in the URI:
+// with compression the bytes on the network may be fewer than bsonsize.
 func TestIntegrationTraffic(t *testing.T) {
 	db := prepare(t)
 	r := newTrafficIT(t, Config{StartTS: srcNow(t), BatchSize: 1000, DB: db})
@@ -52,14 +52,14 @@ func TestIntegrationTraffic(t *testing.T) {
 	rn.waitSame(db)
 	got := r.cfg.Traffic.Snapshot()
 
-	assert.GreaterOrEqual(t, got.SrcIn, size, "поток отдал все документы")
-	assert.GreaterOrEqual(t, got.DstOut, size, "запись отправила все документы")
+	assert.GreaterOrEqual(t, got.SrcIn, size, "the stream delivered all documents")
+	assert.GreaterOrEqual(t, got.DstOut, size, "the writes sent all documents")
 	assert.Positive(t, got.SrcOut)
 	assert.Positive(t, got.DstIn)
 }
 
-// itActiveFor — срок активности файла состояния в сводках тестов: короче
-// statefile.DefaultActiveFor, чтобы остановленный процесс быстро стал неактивным.
+// itActiveFor is the activity window of a state file in the summaries of the tests: shorter than
+// statefile.DefaultActiveFor, so that a stopped process quickly becomes inactive.
 const itActiveFor = time.Second
 
 func readStateFile(t *testing.T, path string) statefile.State {
@@ -69,9 +69,9 @@ func readStateFile(t *testing.T, path string) statefile.State {
 	return s
 }
 
-// Трафик процесса — в файле состояния на машине, не в документе чекпойнта.
-// Писатель запускается с часовым интервалом: в файле только первая запись (до
-// вставок) и последняя — из Release.
+// The traffic of the process is in the state file on the machine, not in the checkpoint document.
+// The writer is started with an interval of an hour: the file has only the first write (before the
+// inserts) and the last one, from Release.
 func TestIntegrationStateFile(t *testing.T) {
 	db := prepare(t)
 	r := newTrafficIT(t, withState(Config{StartTS: srcNow(t), BatchSize: 1000, DB: db}, t.TempDir()))
@@ -93,23 +93,23 @@ func TestIntegrationStateFile(t *testing.T) {
 	assert.Equal(t, db, s.DstDB)
 	assert.Equal(t, r.cfg.Cluster, s.Cluster)
 	assert.Equal(t, r.owner, s.Owner)
-	assert.GreaterOrEqual(t, s.Traffic.SrcIn, size, "последняя запись — в Release")
-	assert.GreaterOrEqual(t, s.Traffic.DstOut, size, "последняя запись — в Release")
-	assert.LessOrEqual(t, s.Traffic.SrcIn, now.SrcIn, "в файле — не больше насчитанного")
+	assert.GreaterOrEqual(t, s.Traffic.SrcIn, size, "the last write is in Release")
+	assert.GreaterOrEqual(t, s.Traffic.DstOut, size, "the last write is in Release")
+	assert.LessOrEqual(t, s.Traffic.SrcIn, now.SrcIn, "the file has no more than was counted")
 	assert.LessOrEqual(t, s.Traffic.DstOut, now.DstOut)
 	_, err = raw.LookupErr("traffic")
-	assert.Error(t, err, "в чекпойнте трафика нет")
+	assert.Error(t, err, "no traffic in the checkpoint")
 }
 
-// В паузе повтора (Run вернул временную ошибку) писатель продолжает обновлять файл:
-// процесс по-прежнему владеет базой и в сводке активен.
+// During the pause before a retry (Run returned a temporary error) the writer keeps updating the
+// file: the process still owns the database and is active in the summary.
 func TestIntegrationStateFileRetryPause(t *testing.T) {
 	db := prepare(t)
 	dir := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
 	defer cancel()
 
-	// уникальный индекс только на цели: второй документ с тем же code она не примет
+	// a unique index only on the target: it will not accept a second document with the same code
 	_, err := dstClient.Database(db).Collection("c").Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys:    bson.D{{Key: "code", Value: 1}},
 		Options: options.Index().SetName("c_code_u").SetUnique(true),
@@ -123,27 +123,27 @@ func TestIntegrationStateFileRetryPause(t *testing.T) {
 	}
 
 	r := newIT(dstClient, withState(Config{StartTS: startTS, BatchSize: 1, DB: db}, dir))
-	// повтора Run в тесте нет: аренда, захваченная Run, должна остаться свежей всю паузу,
-	// как в main, где повтор раз в 5 с захватывает её заново при TTL 60 с
+	// there is no repeated Run in the test: the lease acquired by Run must stay fresh for the whole
+	// pause, as in main, where a retry every 5 s acquires it again with a TTL of 60 s
 	r.leaseTTL = time.Minute
 
 	runErr := r.Run(ctx)
 	require.True(t, mongo.IsDuplicateKeyError(runErr), "%v", runErr)
 	returned := time.Now()
 	defer release(t, r)
-	// длительность паузы повтора: дольше окна активности, чтобы свежесть файла
-	// доказывала запись писателя уже после возврата Run, а не запись до него
+	// duration of the pause before a retry: longer than the activity window, so that the freshness
+	// of the file proves a write by the writer after Run returned, not a write before it
 	time.Sleep(2 * itActiveFor)
 	s := readStateFile(t, r.cfg.StateFile)
 	mt, err := statefile.Summary(dir, time.Now(), itActiveFor)
 
 	require.NoError(t, err)
-	assert.True(t, s.UpdatedAt.After(returned), "файл обновлён после возврата Run: %s", s.UpdatedAt)
+	assert.True(t, s.UpdatedAt.After(returned), "file is updated after Run returned: %s", s.UpdatedAt)
 	assert.Equal(t, 1, mt.Processes)
-	assert.Equal(t, 1, mt.Active, "процесс в паузе повтора активен")
+	assert.Equal(t, 1, mt.Active, "a process in a retry pause is active")
 }
 
-// Следующий процесс на ту же базу продолжает счёт с накопленного в файле.
+// The next process for the same database continues counting from the traffic accumulated in the file.
 func TestIntegrationStateFileContinues(t *testing.T) {
 	db := prepare(t)
 	dir := t.TempDir()
@@ -166,21 +166,22 @@ func TestIntegrationStateFileContinues(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, r2.owner, s.Owner)
-	assert.Greater(t, s.Traffic.SrcIn, first.SrcIn, "к прошлому значению прибавлен трафик второго процесса")
+	assert.Greater(t, s.Traffic.SrcIn, first.SrcIn, "traffic of the second process is added to the previous value")
 	assert.LessOrEqual(t, s.Traffic.SrcIn, first.SrcIn+second.SrcIn)
 	assert.Greater(t, s.Traffic.DstOut, first.DstOut)
 	assert.LessOrEqual(t, s.Traffic.DstOut, first.DstOut+second.DstOut)
-	assert.Equal(t, []string{r2.cfg.StateFile}, files, "один файл, без переносов в сторону")
+	assert.Equal(t, []string{r2.cfg.StateFile}, files, "one file, nothing moved aside")
 }
 
-// Аренда истекла в паузе повтора, и базу успел забрать другой процесс с этой машины:
-// он дописал в общий файл свой трафик. Повторный Run того же репликатора захватывает
-// аренду заново и перечитывает файл — трафик другого процесса не затирается.
+// The lease expired during the pause before a retry, and another process on this machine managed to
+// take the database: it added its traffic to the shared file. A repeated Run of the same replicator
+// acquires the lease again and reads the file again, so the traffic of the other process is not
+// overwritten.
 func TestIntegrationStateFileLeaseRetaken(t *testing.T) {
 	db := prepare(t)
 	r := newIT(dstClient, withState(Config{StartTS: srcNow(t), BatchSize: 1000, DB: db}, t.TempDir()))
 	path := r.cfg.StateFile
-	// писатель переживает Run: остановить и при падении теста до startOn (после Release — no-op)
+	// the writer outlives Run: stop it also if the test fails before startOn (after Release it is a no-op)
 	t.Cleanup(func() { r.stopState() })
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
 	defer cancel()
@@ -191,13 +192,13 @@ func TestIntegrationStateFileLeaseRetaken(t *testing.T) {
 		s, err := statefile.Load(path)
 		require.NoError(c, err)
 		assert.Equal(c, r.owner, s.Owner)
-	}, waitTimeout, pollEvery, "первая запись файла после захвата аренды")
+	}, waitTimeout, pollEvery, "first write of the file after acquiring the lease")
 	stopRun()
 	require.ErrorIs(t, <-runDone, context.Canceled)
-	// писатель переживает Run; без продления аренда устаревает, и он перестаёт писать
+	// the writer outlives Run; without renewal the lease becomes stale, and it stops writing
 	require.Eventually(t, func() bool { return r.checkLease() != nil }, waitTimeout, pollEvery,
-		"аренда устарела без продления")
-	// другой процесс захватил истёкшую аренду, загрузил файл, добавил свой трафик и упал
+		"the lease went stale without renewal")
+	// another process acquired the expired lease, loaded the file, added its traffic and crashed
 	other, err := statefile.Load(path)
 	require.NoError(t, err)
 	other.Owner = "other:1:00000000"
@@ -213,13 +214,13 @@ func TestIntegrationStateFileLeaseRetaken(t *testing.T) {
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		s, err := statefile.Load(path)
 		require.NoError(c, err)
-		assert.Equal(c, r.owner, s.Owner, "файл снова пишет этот процесс")
-		assert.GreaterOrEqual(c, s.Traffic.SrcIn, other.Traffic.SrcIn, "трафик другого процесса сохранён")
+		assert.Equal(c, r.owner, s.Owner, "this process writes the file again")
+		assert.GreaterOrEqual(c, s.Traffic.SrcIn, other.Traffic.SrcIn, "traffic of the other process is kept")
 	}, waitTimeout, pollEvery)
 }
 
-// Неверный --db (ErrDBMismatch): файл состояния базы цели не тронут — ни записи,
-// ни переноса в сторону как файла другой пары баз.
+// A wrong --db (ErrDBMismatch): the state file of the target database is untouched: neither written
+// nor moved aside as a file of another pair of databases.
 func TestIntegrationStateFileDBMismatch(t *testing.T) {
 	cleanDBs(t, "it_mismatch_a", "it_mismatch_b")
 	dir := t.TempDir()
@@ -235,13 +236,13 @@ func TestIntegrationStateFileDBMismatch(t *testing.T) {
 	require.ErrorIs(t, err, ErrDBMismatch)
 	after, err := os.ReadFile(cfg.StateFile)
 	require.NoError(t, err)
-	assert.Equal(t, string(before), string(after), "файл состояния не тронут")
+	assert.Equal(t, string(before), string(after), "the state file is untouched")
 	files, err := filepath.Glob(filepath.Join(dir, "*"))
 	require.NoError(t, err)
-	assert.Equal(t, []string{cfg.StateFile}, files, "без переносов в сторону")
+	assert.Equal(t, []string{cfg.StateFile}, files, "nothing moved aside")
 }
 
-// Сводка по машине: сумма файлов состояния каталога, active — свежие файлы.
+// Summary for the machine: the sum of the state files in the directory, active are the fresh files.
 func TestIntegrationMachineTraffic(t *testing.T) {
 	dbA := prepare(t)
 	dbB := dbA + "_b"
@@ -262,8 +263,8 @@ func TestIntegrationMachineTraffic(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, 2, mt.Processes)
-	assert.Equal(t, 2, mt.Active, "оба процесса работают")
-	require.NotNil(t, rnA.r.Status().Machine, "первая сводка — сразу после старта")
+	assert.Equal(t, 2, mt.Active, "both processes are running")
+	require.NotNil(t, rnA.r.Status().Machine, "the first summary comes right after the start")
 
 	rnA.stop()
 	rnB.stop()
@@ -281,6 +282,6 @@ func TestIntegrationMachineTraffic(t *testing.T) {
 	require.Eventually(t, func() bool {
 		mt, err := statefile.Summary(dir, time.Now(), itActiveFor)
 		return err == nil && mt.Processes == 2 && mt.Active == 0
-	}, waitTimeout, pollEvery, "после Release файлы больше не обновляются")
-	assert.Contains(t, logs.String(), "трафик на машине")
+	}, waitTimeout, pollEvery, "files are no longer updated after Release")
+	assert.Contains(t, logs.String(), "traffic on this machine")
 }
