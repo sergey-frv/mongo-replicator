@@ -23,6 +23,8 @@ Dependencies go one way: `traffic ← statefile ← replicator ← panel ← mai
 - `make test-integration` — integration tests (`-tags integration`, `-p 1`); compose starts `mongo-src`, `mongo-dst`, `toxiproxy`
 - `make lint`, `make build` (`build` runs `go mod tidy` + `go mod vendor`, the dependencies are vendored)
 - `make panel-demo` — `bin/mongo-replicator-panel`, panel demo on mock data (built on the host, without `tidy`/`vendor`)
+- `Dockerfile.dev` — the public `golang` image and `golangci-lint` from its official image, both pinned; CI (`.github/workflows/ci.yml`) runs the same `make lint`, `make test`, `make test-integration`
+- `docs/panel.gif` in README is a recording of the panel demo: after a visible change of the panel, record it again with `docs/panel.tape`
 - `make test-copy-schema` — the fixture `it_copy_schema` on `mongo-src`, `copy-schema.js` (mongosh from a one-off `mongo:8.0`) to `mongo-dst`, `verify --schema-only` in `app` → code `0`, cleanup
 - `make run` — the replicator against the compose clusters (`--db test`, `--start-ts` = now). It works only inside compose: the replica set configurations name the members `mongo-src`/`mongo-dst`, and the host cannot resolve these names. In a terminal the panel is on, so the console does not show DEBUG in spite of `--log-level debug`: for a line-by-line DEBUG log add `--progress plain` to the target
 - `make down` — stops the containers and removes their volumes. `make test-integration` drops only the `it_*` databases, so the checkpoint of `test` from `make run` stays and the next `make run` continues from it; `make down` gives a clean start

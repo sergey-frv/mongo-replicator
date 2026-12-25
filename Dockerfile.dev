@@ -1,9 +1,6 @@
 # Dockerfile for development
+FROM golangci/golangci-lint:v2.10.1 AS lint
+
 FROM golang:1.26
-
-RUN echo go version: "$(go version)"
-
-ENV WORKDIR=/src
-RUN mkdir -p ${WORKDIR}
-
-WORKDIR ${WORKDIR}
+COPY --from=lint /usr/bin/golangci-lint /usr/local/bin/golangci-lint
+WORKDIR /src
