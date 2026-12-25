@@ -12,8 +12,8 @@ import (
 // The WARN texts of the scenario.
 const (
 	retryWarn = "replication failed, retrying (demo)"
-	collWarn  = "marketplace.links: collection created without the source options, check it manually (demo)"
-	retryErr  = "bulk write to marketplace.links: connection reset by peer (demo)"
+	collWarn  = "shop.sessions: collection created without the source options, check it manually (demo)"
+	retryErr  = "bulk write to shop.sessions: connection reset by peer (demo)"
 )
 
 // sim is a mock status: start, catch-up with a lag of more than a day, a slow tail of catch-up
@@ -27,7 +27,7 @@ type sim struct {
 
 func newSim(start time.Time) *sim {
 	return &sim{st: replicator.Status{
-		DB: "marketplace", DstDB: "marketplace_v2", Started: start,
+		DB: "shop", DstDB: "shop_new", Started: start,
 		Lag: -1, State: replicator.StateStarting,
 	}}
 }
@@ -92,7 +92,7 @@ func (s *sim) step(now time.Time) (warns []string) {
 	s.st.LastBatch = &replicator.BatchInfo{
 		At:    now,
 		Ops:   replicator.OpCounts{Ins: ins, Upd: ops - ins - del, Del: del},
-		Colls: []string{"OrderEvents", "Counters", "OrderItems"},
+		Colls: []string{"orders", "carts", "products"},
 	}
 	s.st.Traffic = s.st.Traffic.Add(traffic.Info{SrcIn: n * 510, SrcOut: 60, DstIn: n * 22, DstOut: n * 170})
 	s.st.Machine = &statefile.Machine{
@@ -100,7 +100,7 @@ func (s *sim) step(now time.Time) (warns []string) {
 		Traffic: s.st.Traffic.Add(traffic.Info{SrcIn: 12 << 30, SrcOut: 300 << 20, DstIn: 200 << 20, DstOut: 11 << 30}),
 	}
 	if up > 20*time.Second && s.st.LastDDL == nil {
-		s.st.LastDDL = &replicator.DDLInfo{At: now, Op: "createIndexes", NS: "marketplace.OrderItems", Details: "slug_1"}
+		s.st.LastDDL = &replicator.DDLInfo{At: now, Op: "createIndexes", NS: "shop.products", Details: "sku_1"}
 	}
 	if up > 10*time.Second && now.Sub(s.lastWarn) >= 25*time.Second {
 		s.lastWarn = now

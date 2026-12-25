@@ -1,6 +1,20 @@
 # mongo-replicator
 
-Copies the changes of one MongoDB database to another cluster while the source stays in use. You load a dump into the target, the replicator applies all later changes, and you switch the application when ready.
+[![ci](https://github.com/sergey-frv/mongo-replicator/actions/workflows/ci.yml/badge.svg)](https://github.com/sergey-frv/mongo-replicator/actions/workflows/ci.yml)
+[![Go 1.26](https://img.shields.io/badge/go-1.26-00ADD8)](go.mod)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+Moves one MongoDB database to another cluster while the application keeps using the source. You load a dump into the target, the replicator applies all later changes, and you switch the application when ready.
+
+![The status panel: the lag goes from one day to zero, then a steady stream](docs/panel.gif)
+
+*The status panel with demo data, 5 times faster than real time.*
+
+- **Little access needed:** only the `read` role on the source database.
+- **Continues after failures:** the position is saved on the target, and temporary errors are retried.
+- **One writer at a time:** a second process for the same target database stops with an error.
+- **Checks the result:** `verify` compares the changed documents and the schema while both databases are in use.
+- **Careful with deletions:** a collection dropped on the source stays on the target until you allow the drop.
 
 ## Scope
 

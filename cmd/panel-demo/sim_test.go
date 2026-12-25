@@ -33,9 +33,9 @@ func TestSimStep(t *testing.T) {
 		{"end of the tail", 86 * time.Second, replicator.StateRunning, 7, 30, 8 * time.Second, 0, ""},
 		{"steady stream", 90 * time.Second, replicator.StateRunning, 3, 11, time.Second, 0, ""},
 		{"start of retry", 100 * time.Second, replicator.StateRetry, 0, 0, -1, 1,
-			"bulk write to marketplace.links: connection reset by peer (demo)"},
+			"bulk write to shop.sessions: connection reset by peer (demo)"},
 		{"retry", 105 * time.Second, replicator.StateRetry, 0, 0, -1, 1,
-			"bulk write to marketplace.links: connection reset by peer (demo)"},
+			"bulk write to shop.sessions: connection reset by peer (demo)"},
 		{"end of retry", 110 * time.Second, replicator.StateRunning, 3, 10, 1400 * time.Millisecond, 0, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -99,7 +99,7 @@ func TestSimBatchAndTraffic(t *testing.T) {
 	assert.Equal(t, &replicator.BatchInfo{
 		At:    time.Date(2026, 10, 17, 12, 1, 37, 0, time.UTC),
 		Ops:   replicator.OpCounts{Ins: 2, Upd: 1, Del: 1},
-		Colls: []string{"OrderEvents", "Counters", "OrderItems"},
+		Colls: []string{"orders", "carts", "products"},
 	}, st.LastBatch)
 	assert.Equal(t, traffic.Info{SrcIn: 2040, SrcOut: 60, DstIn: 88, DstOut: 680}, st.Traffic)
 	assert.Equal(t, &statefile.Machine{
@@ -116,7 +116,7 @@ func TestSimLastDDL(t *testing.T) {
 	}{
 		{"not yet", 20 * time.Second, nil},
 		{"present", 21 * time.Second, &replicator.DDLInfo{At: time.Date(2026, 10, 17, 12, 0, 21, 0, time.UTC), Op: "createIndexes",
-			NS: "marketplace.OrderItems", Details: "slug_1"}},
+			NS: "shop.products", Details: "sku_1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			demo := newSim(simStart)
@@ -146,7 +146,7 @@ func TestSimPeriodicWarn(t *testing.T) {
 	early := demo.step(simStart.Add(35*time.Second + 800*time.Millisecond))
 	next := demo.step(simStart.Add(36 * time.Second))
 
-	want := []string{"marketplace.links: collection created without the source options, check it manually (demo)"}
+	want := []string{"shop.sessions: collection created without the source options, check it manually (demo)"}
 	assert.Empty(t, before, "exactly 10 s after the start")
 	assert.Equal(t, want, first, "first one after 10 s")
 	assert.Empty(t, early, "24.8 s after the previous one")
