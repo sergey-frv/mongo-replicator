@@ -40,3 +40,6 @@ require (
 	golang.org/x/sync v0.22.0 // indirect
 	golang.org/x/text v0.39.0 // indirect
 )
+
+// Old version, without verify and with outdated instructions.
+retract v0.0.1

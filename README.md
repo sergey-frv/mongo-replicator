@@ -36,7 +36,7 @@ One process replicates one source database (`--db`) to one target database (`--d
 - A full dump of the source database is restored on the target before the first run.
 - `--start-ts` is a moment **before** the dump started, still inside the oplog window of the source: the period for which the source keeps its log of changes.
 - **Only the replicator writes to the target database until the [switch](#switching-to-the-target).** The only exceptions are the manual changes in [Complete verification](#complete-verification), [Unique indexes](#unique-indexes) and [Not supported](#not-supported). Other databases of the target cluster can be used freely.
-- Go 1.26 to build.
+- Go 1.26 to install or build.
 
 | Command | Role on the source | Role on the target |
 |---|---|---|
@@ -47,7 +47,13 @@ One process replicates one source database (`--db`) to one target database (`--d
 
 The examples use the source `shop` and the target `shop_new`. To try it on a test target first, follow the [rehearsal runbook](docs/runbook-rehearsal.md).
 
-1. Build `bin/mongo-replicator` with `make build`.
+1. Install the program. This puts it into `bin` of the current directory, as in the examples below:
+
+   ```sh
+   GOBIN="$PWD/bin" go install github.com/sergey-frv/mongo-replicator/cmd/mongo-replicator@latest
+   ```
+
+   Or download a binary from [Releases](https://github.com/sergey-frv/mongo-replicator/releases) and save it as `bin/mongo-replicator`, or clone the repository and run `make build`.
 
 2. Set the connection strings. Keep the single quotes: without them the shell cuts the string at `&`. Do not write passwords here: other users could see them in `ps`. All programs below [ask for them](#passwords).
 
